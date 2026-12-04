@@ -47,7 +47,7 @@ done`
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'codex-pane', key: 'sessions' } as const, [], {
-  shape: 'sessions-4',
+  shape: 'sessions-5',
 })
 const startedAt = atom({ plugin: 'codex-pane', key: 'startedAt' } as const, 0, {
   shape: 'startedAt-1',
@@ -383,12 +383,13 @@ export const register: Register = on => {
       await update($, startedAt, () => Date.now())
     }
     const since = await read($, startedAt)
-    const { CLAUDE_CODE_SESSION_ID: sessionId = '' } = await $.process.hookEnv()
 
     let isPolling = false
     $.clock.every(POLL_MS, async () => {
       if (isPolling) return
       isPolling = true
+      // Read each time: /clear goes on under a new id, with no session.start.
+      const sessionId = await $.session.id().catch(() => '')
       await Promise.all([
         poll($, root, since, sessionId),
         pollLimits($, root),

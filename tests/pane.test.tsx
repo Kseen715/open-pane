@@ -33,7 +33,7 @@ const session = (id: string, isDone: boolean) => ({
 
 const STORED: { [key: string]: unknown } = {
   sessions: {
-    shape: 'sessions-4',
+    shape: 'sessions-5',
     value: [session('aaaa', false), session('bbbb', true)],
   },
   names: { shape: 'names-1', value: { 'thread-aaaa': 'Named thread' } },
@@ -62,7 +62,7 @@ test('a session done over 30 s ago leaves the pane', async ($, on) => {
   const old = { ...session('cccc', true), mtimeMs: Date.now() - 31_000 }
   on('state.get', (_, e) => {
     const value =
-      e.key === 'sessions' ? { shape: 'sessions-4', value: [old] } : undefined
+      e.key === 'sessions' ? { shape: 'sessions-5', value: [old] } : undefined
     return { value: { value, version: value === undefined ? 0 : 1 } }
   })
 
