@@ -18,6 +18,7 @@ const PROMPT_LINES = 2
 const MOST_ROWS = 3
 // A finished session stays in view this long after its last write.
 const DONE_SHOWN_MS = 30_000
+const LIMITS_GAP = '   '
 const COLORS = {
   say: undefined,
   think: 'gray',
@@ -62,6 +63,10 @@ const minute = atom({ plugin: 'codex-pane', key: 'minute' } as const, 0, {
 // Written every second while a session runs, for its spinner and timer.
 const second = atom({ plugin: 'codex-pane', key: 'second' } as const, 0, {
   shape: 'second-1',
+})
+// Paths of the sessions whose whole prompt the person opened by a click.
+const expanded = atom({ plugin: 'codex-pane', key: 'expanded' } as const, [], {
+  shape: 'expanded-1',
 })
 const names = atom(
   { plugin: 'codex-pane', key: 'names' } as const,
@@ -314,6 +319,32 @@ const quiet = (ms: number) => {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m`
 }
 
+// The prompt's rows: closed, its first non-empty lines cut at the edge;
+// open, all of it wrapped, as far as `most` rows go.
+const promptRows = (
+  prompt: string,
+  width: number,
+  most: number,
+  isOpen: boolean,
+): string[] => {
+  const lines = prompt.split('\n').filter(line => line.trim() !== '')
+  const rows = isOpen
+    ? lines.flatMap(line => wrap(line, width))
+    : lines.map(line =>
+        [...line].length > width
+          ? `${[...line].slice(0, width - 1).join('')}…`
+          : line,
+      )
+  const kept = rows.slice(0, most)
+  const isCut = rows.length > most || (!isOpen && lines.length > most)
+  if (isCut && kept.length > 0) {
+    const last = [...(kept[kept.length - 1] ?? '')]
+    kept[kept.length - 1] = `${last.slice(0, width - 1).join('')}…`
+  }
+
+  return kept
+}
+
 type Row = { kind: Entry['kind']; text: string; isFirst: boolean }
 
 // The last `room` rows of the entries, each wrapped to `width`; wraps from
@@ -395,10 +426,11 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
-    const { Box, Text } = elements
+    const { Box, Text, Button } = elements
     // VS Code and the mobile apps draw no Client: a still dot stands in.
     const Client = 'Client' in elements ? elements.Client : undefined
     await read($, second)
+    const opened = await read($, expanded)
     const now = Date.now()
     const list = (await read($, sessions)).filter(one => isShown(one, now))
     const account = await read($, limits)
@@ -408,7 +440,12 @@ export const register: Register = on => {
     // each session's header and prompt stay in view, the newest entries below.
     const width = e.props.bodyColumns
     const height = Math.max(4, e.props.scroll.bodyRows)
-    const free = height - (account?.windows.length ?? 0)
+    const windows = account?.windows ?? []
+    const texts = windows.map(one => describe(one, now))
+    const together = texts.join(LIMITS_GAP)
+    const isOneLine = [...together].length <= width
+    const free =
+      height - (isOneLine ? Math.min(1, windows.length) : windows.length)
     const { columns, rows } = grid(list.length, width, free)
     const cellWidth = Math.floor(width / columns)
     const cellHeight = Math.floor(free / rows)
@@ -420,10 +457,19 @@ export const register: Register = on => {
         : `${session.activity} ${quiet(now - session.mtimeMs)}`
 
     const cell = (session: CodexSession) => {
-      const prompt = session.prompt
-        .split('\n')
-        .filter(line => line.trim() !== '')
-        .slice(0, PROMPT_LINES)
+      const isOpen = opened.includes(session.path)
+      const prompt = promptRows(
+        session.prompt,
+        cellWidth - padding - 2,
+        isOpen ? Math.max(1, cellHeight - 2) : PROMPT_LINES,
+        isOpen,
+      )
+      const toggle = () =>
+        update($, expanded, list =>
+          list.includes(session.path)
+            ? list.filter(one => one !== session.path)
+            : [...list, session.path],
+        )
       const room = Math.max(1, cellHeight - 1 - prompt.length)
       const rows = tailRows(session.entries, cellWidth - padding - 2, room)
 
@@ -455,11 +501,13 @@ export const register: Register = on => {
               {session.cwd.split('/').pop()}
             </Text>
           </Box>
-          {prompt.map(line => (
-            <Text italic wrap="truncate-end">
-              {'> '}
-              {line}
-            </Text>
+          {prompt.map((line, at) => (
+            <Button key={`prompt-${session.path}-${at}`} plain onPress={toggle}>
+              <Text italic>
+                {at === 0 ? '> ' : '  '}
+                {line}
+              </Text>
+            </Button>
           ))}
           {rows.map(row => (
             <Text color={COLORS[row.kind]} wrap="truncate-end">
@@ -477,15 +525,18 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" height={height} overflow="hidden">
-        {account?.windows.map(one => (
-          <Text
-            color={one.usedPercent >= 90 ? 'red' : undefined}
-            dimColor={one.resetsAt <= now}
-            wrap="truncate-end"
-          >
-            {describe(one, now)}
-          </Text>
-        ))}
+        <Box flexDirection={isOneLine ? 'row' : 'column'}>
+          {windows.map((one, at) => (
+            <Text
+              color={one.usedPercent >= 90 ? 'red' : undefined}
+              dimColor={one.resetsAt <= now}
+              wrap="truncate-end"
+            >
+              {isOneLine && at > 0 ? LIMITS_GAP : ''}
+              {texts[at]}
+            </Text>
+          ))}
+        </Box>
         {list.length === 0 && (
           <Text dimColor>
             No running Codex sessions started by this session.

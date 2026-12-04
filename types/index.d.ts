@@ -39,6 +39,7 @@ declare module 'claude-code' {
       limits: Shaped<Limits | null>
       minute: Shaped<number>
       second: Shaped<number>
+      expanded: Shaped<string[]>
       names: Shaped<{ [threadId: string]: string }>
     }
   }
