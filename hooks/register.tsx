@@ -15,6 +15,19 @@ const MOST_ENTRIES = 300
 // background command already returned.
 const GRACE_MS = 30_000
 const LAUNCH_RE = /\bcodex\b/
+// Prints the Claude session id in the environment of the Codex process that
+// holds the rollout ($1) open: Claude's commands inherit it, a terminal's do
+// not. Prints "none" for a holder without one, nothing when none holds it.
+const OWNER_SH = `
+for p in $(pgrep codex); do
+  for fd in /proc/$p/fd/*; do
+    [ "$(readlink "$fd")" = "$1" ] || continue
+    id=$(tr '\\0' '\\n' < /proc/$p/environ |
+      sed -n 's/^CLAUDE_CODE_SESSION_ID=//p')
+    echo "\${id:-none}"
+    exit
+  done
+done`
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'codex-pane', key: 'sessions' } as const, [], {
@@ -70,6 +83,16 @@ const fresh = (file: Found): CodexSession => ({
   mtimeMs: file.mtimeMs,
 })
 
+// True or false when the holding process says whose it is, else undefined.
+const isOwnedBy = async ($: Engine, path: string, sessionId: string) => {
+  const { stdout } = await $.process
+    .run(['sh', '-c', OWNER_SH, 'owner', path])
+    .catch(() => ({ stdout: '' }))
+  const owner = stdout.trim()
+
+  return owner === '' ? undefined : owner === sessionId
+}
+
 const isLaunched = (startedAt: number, list: Launch[]) =>
   list.some(
     one =>
@@ -88,7 +111,9 @@ const apply = (
     if (parsed?.kind === 'entries') added.push(...parsed.entries)
     if (parsed?.kind === 'meta') {
       cwd = parsed.cwd
-      isOurs = isLaunched(parsed.startedAt, list)
+      // A rollout no process holds open any more: Claude's if it began
+      // during a Claude tool call that runs Codex.
+      isOurs ??= isLaunched(parsed.startedAt, list)
     }
     if (parsed?.kind === 'prompt' && prompt === '') prompt = parsed.text
     if (parsed?.kind === 'prompt') isDone = false
@@ -124,8 +149,12 @@ const readNew = async (
   session: CodexSession,
   file: Found,
   list: Launch[],
+  sessionId: string,
 ) => {
   let next = { ...session, mtimeMs: file.mtimeMs }
+  if (next.isOurs === undefined) {
+    next.isOurs = await isOwnedBy($, file.path, sessionId)
+  }
   while (next.offset < file.size && next.isOurs !== false) {
     const length = Math.min(file.size - next.offset, CHUNK)
     if (next.isSkipping) {
@@ -149,7 +178,12 @@ const readNew = async (
   return next
 }
 
-const poll = async ($: Engine, root: string, since: number) => {
+const poll = async (
+  $: Engine,
+  root: string,
+  since: number,
+  sessionId: string,
+) => {
   const found = await findRollouts($, root, since)
   const known = await read($, sessions)
   const list = await read($, launches)
@@ -158,7 +192,7 @@ const poll = async ($: Engine, root: string, since: number) => {
       const session = known.find(one => one.path === file.path) ?? fresh(file)
       const isNew = file.size > session.offset && session.isOurs !== false
 
-      return isNew ? readNew($, session, file, list) : session
+      return isNew ? readNew($, session, file, list, sessionId) : session
     }),
   )
   const isSame =
@@ -186,12 +220,13 @@ export const register: Register = on => {
       await update($, startedAt, () => Date.now())
     }
     const since = await read($, startedAt)
+    const { CLAUDE_CODE_SESSION_ID: sessionId = '' } = await $.process.hookEnv()
 
     let isPolling = false
     $.clock.every(POLL_MS, async () => {
       if (isPolling) return
       isPolling = true
-      await poll($, root, since).finally(() => {
+      await poll($, root, since, sessionId).finally(() => {
         isPolling = false
       })
     })

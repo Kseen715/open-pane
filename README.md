@@ -1,10 +1,13 @@
 # codex-pane
 
 A Claude Code mod: a pane beside the chat with the Codex CLI sessions that
-the Claude session started. A session counts as started by Claude when its
-rollout begins while a Claude tool call that runs Codex is running (a Bash
-command with the word `codex`, or a tool whose name has `codex`), or up to 30
-seconds after it ended. It tails Codex's rollout files,
+the Claude session started. A Codex session is Claude's when the Codex
+process writing it carries this Claude session's `CLAUDE_CODE_SESSION_ID` in
+its environment, as every command Claude runs does. For a run that ended
+before the pane saw it, it falls back to time: the rollout began while a
+Claude tool call that runs Codex ran (a Bash command with the word `codex`,
+or a tool whose name has `codex`), or up to 30 seconds after. Linux only
+(`/proc`). It tails Codex's rollout files,
 `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, once a second and shows, per
 session, its state (runs or done), id, folder and prompt, then the replies,
 tool calls (`$`) and the first lines of their output. Up to 6 sessions, newest
