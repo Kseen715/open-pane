@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import type { CodexSession, Entry, Launch } from '../types'
+import { grid, wrap } from './layout'
 import { describe, lastLimits } from './limits'
 import { firstNewline, parseLine, utf8Length } from './rollout'
 
@@ -13,6 +14,16 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const MOST_SESSIONS = 6
 const MOST_ENTRIES = 300
 const PROMPT_LINES = 2
+// Rows one call, output or thought may take; Codex's replies wrap whole.
+const MOST_ROWS = 3
+// A finished session stays in view this long after its last write.
+const DONE_SHOWN_MS = 30_000
+const COLORS = {
+  say: undefined,
+  think: 'gray',
+  call: 'cyan',
+  output: 'gray',
+} as const
 // The newest token_count sits near a rollout's end.
 const LIMITS_TAIL = 256 * 1024
 // Codex writes its first line a moment after the command starts, or after a
@@ -35,7 +46,7 @@ done`
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'codex-pane', key: 'sessions' } as const, [], {
-  shape: 'sessions-3',
+  shape: 'sessions-4',
 })
 const startedAt = atom({ plugin: 'codex-pane', key: 'startedAt' } as const, 0, {
   shape: 'startedAt-1',
@@ -48,6 +59,10 @@ const minute = atom({ plugin: 'codex-pane', key: 'minute' } as const, 0, {
   shape: 'minute-1',
 })
 // Thread names Codex keeps for named threads, by thread id.
+// Written every second while a session runs, for its spinner and timer.
+const second = atom({ plugin: 'codex-pane', key: 'second' } as const, 0, {
+  shape: 'second-1',
+})
 const names = atom(
   { plugin: 'codex-pane', key: 'names' } as const,
   {},
@@ -98,6 +113,7 @@ const fresh = (file: Found): CodexSession => ({
   prompt: '',
   entries: [],
   isDone: false,
+  activity: 'starting',
   isOurs: undefined,
   isSkipping: false,
   offset: 0,
@@ -126,10 +142,13 @@ const apply = (
   list: Launch[],
 ): CodexSession => {
   const added: Entry[] = []
-  let { threadId, model, cwd, prompt, isDone, isOurs } = session
+  let { threadId, model, cwd, prompt, isDone, activity, isOurs } = session
   for (const line of text.split('\n')) {
     const parsed = parseLine(line)
-    if (parsed?.kind === 'entries') added.push(...parsed.entries)
+    if (parsed?.kind === 'entries') {
+      added.push(...parsed.entries)
+      activity = parsed.activity
+    }
     if (parsed?.kind === 'meta') {
       threadId = parsed.threadId
       cwd = parsed.cwd
@@ -139,12 +158,15 @@ const apply = (
     }
     if (parsed?.kind === 'model') model = parsed.model
     if (parsed?.kind === 'prompt') prompt = parsed.text
-    if (parsed?.kind === 'prompt') isDone = false
+    if (parsed?.kind === 'prompt') {
+      isDone = false
+      activity = 'starting'
+    }
     if (parsed?.kind === 'done') isDone = true
   }
   const entries = [...session.entries, ...added].slice(-MOST_ENTRIES)
 
-  const changed = { threadId, model, cwd, prompt, isDone, isOurs }
+  const changed = { threadId, model, cwd, prompt, isDone, activity, isOurs }
 
   return { ...session, ...changed, entries }
 }
@@ -233,6 +255,19 @@ const poll = async (
   await update($, sessions, () => [...newest, ...theirs])
 }
 
+const isShown = (session: CodexSession, now: number) =>
+  session.isOurs === true &&
+  (!session.isDone || now - session.mtimeMs < DONE_SHOWN_MS)
+
+const tick = async ($: Engine) => {
+  const list = await read($, sessions)
+  const now = Date.now()
+  const isRunning = list.some(one => isShown(one, now) && !one.isDone)
+  const isLeaving = list.some(one => isShown(one, now) && one.isDone)
+  if (isRunning || isLeaving)
+    await update($, second, () => Math.floor(Date.now() / 1000))
+}
+
 let limitsSource = ''
 let namesSource = 0
 
@@ -272,6 +307,39 @@ const pollLimits = async ($: Engine, root: string) => {
   if (found) await update($, limits, () => found)
 }
 
+// How long the log has been quiet: a long wait on one step stands out.
+const quiet = (ms: number) => {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m`
+}
+
+type Row = { kind: Entry['kind']; text: string; isFirst: boolean }
+
+// The last `room` rows of the entries, each wrapped to `width`; wraps from
+// the end only as far as the cell shows.
+const tailRows = (entries: Entry[], width: number, room: number) => {
+  const rows: Row[] = []
+  for (let i = entries.length - 1; i >= 0 && rows.length < room; i--) {
+    const entry = entries[i]
+    if (!entry) continue
+
+    const all = wrap(entry.text, width)
+    const most = entry.kind === 'say' ? all.length : MOST_ROWS
+    const cut = all.length > most
+    const kept = all.slice(0, most)
+    if (cut) kept[most - 1] = `${kept[most - 1]?.slice(0, -1)}…`
+    const parts = kept.map((text, at) => ({
+      kind: entry.kind,
+      text,
+      isFirst: at === 0,
+    }))
+    rows.unshift(...parts)
+  }
+
+  return rows.slice(-room)
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -293,6 +361,7 @@ export const register: Register = on => {
       await Promise.all([
         poll($, root, since, sessionId),
         pollLimits($, root),
+        tick($),
         pollNames($, `${home}/.codex/session_index.jsonl`),
       ]).finally(() => {
         isPolling = false
@@ -325,26 +394,89 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const list = (await read($, sessions)).filter(one => one.isOurs)
+    const elements = $.ui.resolve(e)
+    const { Box, Text } = elements
+    // VS Code and the mobile apps draw no Client: a still dot stands in.
+    const Client = 'Client' in elements ? elements.Client : undefined
+    await read($, second)
+    const now = Date.now()
+    const list = (await read($, sessions)).filter(one => isShown(one, now))
     const account = await read($, limits)
     const named = await read($, names)
     await read($, minute)
-    const now = Date.now()
-    const header = account?.windows.length ?? 0
-    const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2 - header)
-    const pinned = 1 + PROMPT_LINES
-    const share = Math.floor(rows / Math.max(1, list.length))
-    const room = Math.max(2, share - pinned)
-    const colors = {
-      say: undefined,
-      think: 'gray',
-      call: 'cyan',
-      output: 'gray',
+    // The tree fits the body exactly: it never scrolls, so the limits and
+    // each session's header and prompt stay in view, the newest entries below.
+    const width = e.props.bodyColumns
+    const height = Math.max(4, e.props.scroll.bodyRows)
+    const free = height - (account?.windows.length ?? 0)
+    const { columns, rows } = grid(list.length, width, free)
+    const cellWidth = Math.floor(width / columns)
+    const cellHeight = Math.floor(free / rows)
+    const padding = columns > 1 ? 1 : 0
+
+    const state = (session: CodexSession) =>
+      session.isDone
+        ? 'done'
+        : `${session.activity} ${quiet(now - session.mtimeMs)}`
+
+    const cell = (session: CodexSession) => {
+      const prompt = session.prompt
+        .split('\n')
+        .filter(line => line.trim() !== '')
+        .slice(0, PROMPT_LINES)
+      const room = Math.max(1, cellHeight - 1 - prompt.length)
+      const rows = tailRows(session.entries, cellWidth - padding - 2, room)
+
+      return (
+        <Box
+          flexDirection="column"
+          width={cellWidth}
+          height={cellHeight}
+          overflow="hidden"
+          paddingRight={padding}
+        >
+          <Box flexDirection="row" height={1}>
+            {!session.isDone && (
+              <Box width={2}>
+                {Client ? (
+                  <Client key={`spin-${session.path}`} module="./spinner.ts" />
+                ) : (
+                  <Text color="yellow">•</Text>
+                )}
+              </Box>
+            )}
+            <Text
+              bold
+              color={session.isDone ? 'green' : 'yellow'}
+              wrap="truncate-end"
+            >
+              {state(session)} {named[session.threadId] ?? session.id}
+              {session.model && ` [${session.model}]`}{' '}
+              {session.cwd.split('/').pop()}
+            </Text>
+          </Box>
+          {prompt.map(line => (
+            <Text italic wrap="truncate-end">
+              {'> '}
+              {line}
+            </Text>
+          ))}
+          {rows.map(row => (
+            <Text color={COLORS[row.kind]} wrap="truncate-end">
+              {row.isFirst && row.kind === 'call' ? '$ ' : '  '}
+              {row.text}
+            </Text>
+          ))}
+        </Box>
+      )
     }
 
+    const lines = Array.from({ length: rows }, (_, row) =>
+      list.slice(row * columns, (row + 1) * columns),
+    )
+
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" height={height} overflow="hidden">
         {account?.windows.map(one => (
           <Text
             color={one.usedPercent >= 90 ? 'red' : undefined}
@@ -355,37 +487,12 @@ export const register: Register = on => {
           </Text>
         ))}
         {list.length === 0 && (
-          <Text dimColor>No Codex sessions started by this session.</Text>
+          <Text dimColor>
+            No running Codex sessions started by this session.
+          </Text>
         )}
-        {list.map(session => (
-          <Box flexDirection="column">
-            <Text
-              bold
-              color={session.isDone ? 'green' : 'yellow'}
-              wrap="truncate-end"
-            >
-              {session.isDone ? 'done' : 'runs'}{' '}
-              {named[session.threadId] ?? session.id}
-              {session.model && ` [${session.model}]`}{' '}
-              {session.cwd.split('/').pop()}
-            </Text>
-            {session.prompt
-              .split('\n')
-              .filter(line => line.trim() !== '')
-              .slice(0, PROMPT_LINES)
-              .map(line => (
-                <Text italic wrap="truncate-end">
-                  {'> '}
-                  {line}
-                </Text>
-              ))}
-            {session.entries.slice(-room).map(entry => (
-              <Text color={colors[entry.kind]} wrap="truncate-end">
-                {entry.kind === 'call' ? '$ ' : '  '}
-                {entry.text}
-              </Text>
-            ))}
-          </Box>
+        {lines.map(line => (
+          <Box flexDirection="row">{line.map(cell)}</Box>
         ))}
       </Box>
     )

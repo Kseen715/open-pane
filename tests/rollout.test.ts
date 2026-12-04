@@ -17,6 +17,7 @@ test('a rollout line becomes pane entries', async () => {
       { kind: 'say', text: 'one' },
       { kind: 'say', text: 'two' },
     ],
+    activity: 'writing',
   })
 
   const call = line('response_item', {
@@ -31,6 +32,7 @@ test('a rollout line becomes pane entries', async () => {
       { kind: 'call', text: 'b' },
       { kind: 'call', text: 'c' },
     ],
+    activity: 'running exec',
   })
 
   const developer = line('response_item', {

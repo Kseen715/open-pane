@@ -15,6 +15,8 @@ export type CodexSession = {
   prompt: string
   entries: Entry[]
   isDone: boolean
+  // What Codex does now: starting, thinking, writing, running <tool>.
+  activity: string
   // Started by this Claude session; undefined until its first line is read.
   isOurs: boolean | undefined
   isSkipping: boolean
@@ -36,6 +38,7 @@ declare module 'claude-code' {
       launches: Shaped<Launch[]>
       limits: Shaped<Limits | null>
       minute: Shaped<number>
+      second: Shaped<number>
       names: Shaped<{ [threadId: string]: string }>
     }
   }

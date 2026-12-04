@@ -2,7 +2,7 @@ import type { Entry } from '../types'
 
 // What one line of a Codex rollout file means for the pane.
 export type Parsed =
-  | { kind: 'entries'; entries: Entry[] }
+  | { kind: 'entries'; entries: Entry[]; activity: string }
   | { kind: 'prompt'; text: string }
   | { kind: 'done' }
   | { kind: 'meta'; threadId: string; cwd: string; startedAt: number }
@@ -39,15 +39,25 @@ const lines = (text: string, most: number): string[] =>
     .filter(line => line !== '')
     .slice(0, most)
 
-const entries = (kind: Entry['kind'], text: string, most: number) => ({
+const ACTIVITIES = { say: 'writing', think: 'thinking', output: 'thinking' }
+
+const entries = (
+  kind: Entry['kind'],
+  text: string,
+  most: number,
+  activity = kind === 'call' ? 'running' : ACTIVITIES[kind],
+) => ({
   kind: 'entries' as const,
   entries: lines(text, most).map(line => ({ kind, text: line })),
+  activity,
 })
 
 const call = (payload: Payload): Parsed => {
   const body = payload.input ?? payload.arguments ?? ''
 
-  return entries('call', `${payload.name ?? 'tool'}: ${body}`, CALL_LINES)
+  const name = payload.name ?? 'tool'
+
+  return entries('call', `${name}: ${body}`, CALL_LINES, `running ${name}`)
 }
 
 const output = (payload: Payload): Parsed => {
