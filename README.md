@@ -1,0 +1,29 @@
+# codex-pane
+
+A Claude Code mod: a pane beside the chat with the Codex CLI sessions that
+the Claude session started. A session counts as started by Claude when its
+rollout begins while a Claude tool call that runs Codex is running (a Bash
+command with the word `codex`, or a tool whose name has `codex`), or up to 30
+seconds after it ended. It tails Codex's rollout files,
+`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, once a second and shows, per
+session, its state (runs or done), id, folder and prompt, then the replies,
+tool calls (`$`) and the first lines of their output. Up to 6 sessions, newest
+first. A rollout line over 4 MiB is skipped, with a note in its place.
+
+Open it with `/codex`.
+
+## Install
+
+Run from this folder in every session: add it to `CLAUDE_CODE_PLUGIN_DIRS`
+in the `env` block of `~/.claude/settings.json`. Or install it as a plugin:
+
+```
+/plugin install codex-pane --marketplace <owner>/<repo>
+```
+
+## Check
+
+```
+claude plugin validate .
+claude plugin test .
+```

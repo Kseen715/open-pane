@@ -1,0 +1,10 @@
+{
+  "name": "codex-pane",
+  "version": "0.1.0",
+  "description": "Live pane with the Codex sessions started while Claude runs",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Denis Korenev"
+  },
+  "license": "MIT"
+}
