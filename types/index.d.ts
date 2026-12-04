@@ -9,6 +9,8 @@ export type Launch = { from: number; to: number }
 export type CodexSession = {
   id: string
   path: string
+  threadId: string
+  model: string
   cwd: string
   prompt: string
   entries: Entry[]
@@ -20,12 +22,21 @@ export type CodexSession = {
   mtimeMs: number
 }
 
+// One rate limit window of the Codex account, times in ms since the epoch.
+export type Window = { minutes: number; usedPercent: number; resetsAt: number }
+
+// The account's limits as the newest rollout reported them `at`.
+export type Limits = { windows: Window[]; at: number }
+
 declare module 'claude-code' {
   interface PluginState {
     'codex-pane': {
       sessions: Shaped<CodexSession[]>
       startedAt: Shaped<number>
       launches: Shaped<Launch[]>
+      limits: Shaped<Limits | null>
+      minute: Shaped<number>
+      names: Shaped<{ [threadId: string]: string }>
     }
   }
 }

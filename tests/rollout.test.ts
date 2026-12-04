@@ -51,15 +51,21 @@ test('prompt, finish, meta and junk', async () => {
     kind: 'done',
   })
   const meta = line('session_meta', {
+    id: 't1',
     cwd: '/p',
     timestamp: '2026-12-04T11:08:51.414Z',
   })
   expect(parseLine(meta)).toEqual({
     kind: 'meta',
+    threadId: 't1',
     cwd: '/p',
     startedAt: Date.parse('2026-12-04T11:08:51.414Z'),
   })
   expect(parseLine('{"cut')).toBe(undefined)
+  expect(parseLine(line('turn_context', { model: 'gpt-x' }))).toEqual({
+    kind: 'model',
+    model: 'gpt-x',
+  })
 })
 
 test('byte length counts UTF-8', async () => {

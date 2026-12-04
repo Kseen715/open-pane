@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import type { CodexSession, Entry, Launch } from '../types'
+import { describe, lastLimits } from './limits'
 import { firstNewline, parseLine, utf8Length } from './rollout'
 
 const PANE = 'codex'
@@ -11,6 +12,9 @@ const CHUNK = 4 * 1024 * 1024
 const DAY_MS = 24 * 60 * 60 * 1000
 const MOST_SESSIONS = 6
 const MOST_ENTRIES = 300
+const PROMPT_LINES = 2
+// The newest token_count sits near a rollout's end.
+const LIMITS_TAIL = 256 * 1024
 // Codex writes its first line a moment after the command starts, or after a
 // background command already returned.
 const GRACE_MS = 30_000
@@ -31,11 +35,26 @@ done`
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'codex-pane', key: 'sessions' } as const, [], {
-  shape: 'sessions-2',
+  shape: 'sessions-3',
 })
 const startedAt = atom({ plugin: 'codex-pane', key: 'startedAt' } as const, 0, {
   shape: 'startedAt-1',
 })
+const limits = atom({ plugin: 'codex-pane', key: 'limits' } as const, null, {
+  shape: 'limits-1',
+})
+// Written once a minute so the reset countdowns redraw.
+const minute = atom({ plugin: 'codex-pane', key: 'minute' } as const, 0, {
+  shape: 'minute-1',
+})
+// Thread names Codex keeps for named threads, by thread id.
+const names = atom(
+  { plugin: 'codex-pane', key: 'names' } as const,
+  {},
+  {
+    shape: 'names-1',
+  },
+)
 const launches = atom({ plugin: 'codex-pane', key: 'launches' } as const, [], {
   shape: 'launches-1',
 })
@@ -73,6 +92,8 @@ const findRollouts = async ($: Engine, root: string, since: number) => {
 const fresh = (file: Found): CodexSession => ({
   id: file.path.replace(/\.jsonl$/, '').slice(-8),
   path: file.path,
+  threadId: '',
+  model: '',
   cwd: '',
   prompt: '',
   entries: [],
@@ -105,23 +126,27 @@ const apply = (
   list: Launch[],
 ): CodexSession => {
   const added: Entry[] = []
-  let { cwd, prompt, isDone, isOurs } = session
+  let { threadId, model, cwd, prompt, isDone, isOurs } = session
   for (const line of text.split('\n')) {
     const parsed = parseLine(line)
     if (parsed?.kind === 'entries') added.push(...parsed.entries)
     if (parsed?.kind === 'meta') {
+      threadId = parsed.threadId
       cwd = parsed.cwd
       // A rollout no process holds open any more: Claude's if it began
       // during a Claude tool call that runs Codex.
       isOurs ??= isLaunched(parsed.startedAt, list)
     }
-    if (parsed?.kind === 'prompt' && prompt === '') prompt = parsed.text
+    if (parsed?.kind === 'model') model = parsed.model
+    if (parsed?.kind === 'prompt') prompt = parsed.text
     if (parsed?.kind === 'prompt') isDone = false
     if (parsed?.kind === 'done') isDone = true
   }
   const entries = [...session.entries, ...added].slice(-MOST_ENTRIES)
 
-  return { ...session, cwd, prompt, isDone, isOurs, entries }
+  const changed = { threadId, model, cwd, prompt, isDone, isOurs }
+
+  return { ...session, ...changed, entries }
 }
 
 const skipLine = async ($: Engine, session: CodexSession, length: number) => {
@@ -208,6 +233,45 @@ const poll = async (
   await update($, sessions, () => [...newest, ...theirs])
 }
 
+let limitsSource = ''
+let namesSource = 0
+
+// session_index.jsonl: one line per rename, the last for a thread wins.
+const pollNames = async ($: Engine, file: string) => {
+  const stat = await $.fs.stat(file).catch(() => undefined)
+  if (!stat || stat.mtimeMs === namesSource) return
+
+  namesSource = stat.mtimeMs
+  const found: { [threadId: string]: string } = {}
+  for (const line of (await $.fs.read(file)).split('\n')) {
+    try {
+      const { id, thread_name } = JSON.parse(line)
+      if (id && thread_name) found[id] = thread_name
+    } catch {}
+  }
+  await update($, names, () => found)
+}
+
+// Limits are the account's: any Codex session's newest rollout has them.
+const pollLimits = async ($: Engine, root: string) => {
+  const now = Math.floor(Date.now() / 60_000)
+  if ((await read($, minute)) !== now) await update($, minute, () => now)
+
+  const all = await findRollouts($, root, 0)
+  const newest = all.sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+  const source = newest ? `${newest.path}:${newest.mtimeMs}` : ''
+  if (!newest || source === limitsSource) return
+
+  limitsSource = source
+  const offset = Math.max(0, newest.size - LIMITS_TAIL)
+  const tail = await $.fs.read(newest.path, {
+    offset,
+    length: newest.size - offset,
+  })
+  const found = lastLimits(tail)
+  if (found) await update($, limits, () => found)
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -226,7 +290,11 @@ export const register: Register = on => {
     $.clock.every(POLL_MS, async () => {
       if (isPolling) return
       isPolling = true
-      await poll($, root, since, sessionId).finally(() => {
+      await Promise.all([
+        poll($, root, since, sessionId),
+        pollLimits($, root),
+        pollNames($, `${home}/.codex/session_index.jsonl`),
+      ]).finally(() => {
         isPolling = false
       })
     })
@@ -259,8 +327,15 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const list = (await read($, sessions)).filter(one => one.isOurs)
-    const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2)
-    const room = Math.max(2, Math.floor(rows / Math.max(1, list.length)) - 1)
+    const account = await read($, limits)
+    const named = await read($, names)
+    await read($, minute)
+    const now = Date.now()
+    const header = account?.windows.length ?? 0
+    const rows = Math.max(4, (e.viewport?.rows ?? 24) - 2 - header)
+    const pinned = 1 + PROMPT_LINES
+    const share = Math.floor(rows / Math.max(1, list.length))
+    const room = Math.max(2, share - pinned)
     const colors = {
       say: undefined,
       think: 'gray',
@@ -270,6 +345,15 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
+        {account?.windows.map(one => (
+          <Text
+            color={one.usedPercent >= 90 ? 'red' : undefined}
+            dimColor={one.resetsAt <= now}
+            wrap="truncate-end"
+          >
+            {describe(one, now)}
+          </Text>
+        ))}
         {list.length === 0 && (
           <Text dimColor>No Codex sessions started by this session.</Text>
         )}
@@ -280,9 +364,21 @@ export const register: Register = on => {
               color={session.isDone ? 'green' : 'yellow'}
               wrap="truncate-end"
             >
-              {session.isDone ? 'done' : 'runs'} {session.id}{' '}
-              {session.cwd.split('/').pop()}: {session.prompt.split('\n')[0]}
+              {session.isDone ? 'done' : 'runs'}{' '}
+              {named[session.threadId] ?? session.id}
+              {session.model && ` [${session.model}]`}{' '}
+              {session.cwd.split('/').pop()}
             </Text>
+            {session.prompt
+              .split('\n')
+              .filter(line => line.trim() !== '')
+              .slice(0, PROMPT_LINES)
+              .map(line => (
+                <Text italic wrap="truncate-end">
+                  {'> '}
+                  {line}
+                </Text>
+              ))}
             {session.entries.slice(-room).map(entry => (
               <Text color={colors[entry.kind]} wrap="truncate-end">
                 {entry.kind === 'call' ? '$ ' : '  '}
