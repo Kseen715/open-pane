@@ -33,13 +33,24 @@ test('a write does not move a session to another cell', async ($, on) => {
             kind: 'file' as const,
             size: 0,
             mtimeMs,
+            isLink: false,
           }))
         : [],
   }))
   on('fs.read', () => ({ value: '' }))
   // No thread names: the stat the pane starts from.
-  on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: 0 } }))
-  on('process.run', () => ({ value: { stdout: 'me\n', stderr: '', code: 0 } }))
+  on('fs.stat', () => ({
+    value: { kind: 'file', size: 0, mtimeMs: 0, isLink: false },
+  }))
+  on('process.run', () => ({
+    value: {
+      exitCode: 0,
+      stdout: 'me\n',
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }))
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const order = () => {

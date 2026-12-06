@@ -15,6 +15,11 @@ first. A rollout line over 4 MiB is skipped, with a note in its place.
 
 Open it with `/codex`.
 
+The plugin also adds the `codex-subagents` skill: Claude picks the Codex model
+(`-m`) and reasoning effort (`-c model_reasoning_effort=`) for each
+`codex exec` from the task, and runs a subagent that only starts Codex on
+Haiku.
+
 ## Install
 
 Run from this folder in every session: add it to `CLAUDE_CODE_PLUGIN_DIRS`
