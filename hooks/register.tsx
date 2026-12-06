@@ -253,10 +253,13 @@ const poll = async (
 
   // Sessions found not ours stay listed, unread, so they are not read again.
   const theirs = updated.filter(one => one.isOurs === false)
+  // The most recently written keep a cell; cells go in start order (the path
+  // holds the start time), so a write does not move a session to another cell.
   const newest = updated
     .filter(one => one.isOurs !== false)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, MOST_SESSIONS)
+    .sort((a, b) => (a.path < b.path ? 1 : -1))
   await update($, sessions, () => [...newest, ...theirs])
 }
 
