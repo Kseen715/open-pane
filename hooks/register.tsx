@@ -47,7 +47,7 @@ done`
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'codex-pane', key: 'sessions' } as const, [], {
-  shape: 'sessions-5',
+  shape: 'sessions-6',
 })
 const startedAt = atom({ plugin: 'codex-pane', key: 'startedAt' } as const, 0, {
   shape: 'startedAt-1',
@@ -114,6 +114,7 @@ const fresh = (file: Found): CodexSession => ({
   path: file.path,
   threadId: '',
   model: '',
+  effort: '',
   cwd: '',
   prompt: '',
   entries: [],
@@ -147,7 +148,8 @@ const apply = (
   list: Launch[],
 ): CodexSession => {
   const added: Entry[] = []
-  let { threadId, model, cwd, prompt, isDone, activity, isOurs } = session
+  let { threadId, cwd, prompt, isDone, activity, isOurs } = session
+  let { model, effort } = session
   for (const line of text.split('\n')) {
     const parsed = parseLine(line)
     if (parsed?.kind === 'entries') {
@@ -161,7 +163,10 @@ const apply = (
       // during a Claude tool call that runs Codex.
       isOurs ??= isLaunched(parsed.startedAt, list)
     }
-    if (parsed?.kind === 'model') model = parsed.model
+    if (parsed?.kind === 'model') {
+      model = parsed.model
+      effort = parsed.effort
+    }
     if (parsed?.kind === 'prompt') prompt = parsed.text
     if (parsed?.kind === 'prompt') {
       isDone = false
@@ -171,7 +176,16 @@ const apply = (
   }
   const entries = [...session.entries, ...added].slice(-MOST_ENTRIES)
 
-  const changed = { threadId, model, cwd, prompt, isDone, activity, isOurs }
+  const changed = {
+    threadId,
+    model,
+    effort,
+    cwd,
+    prompt,
+    isDone,
+    activity,
+    isOurs,
+  }
 
   return { ...session, ...changed, entries }
 }
@@ -461,6 +475,7 @@ export const register: Register = on => {
         : `${session.activity} ${quiet(now - session.mtimeMs)}`
 
     const cell = (session: CodexSession) => {
+      const model = [session.model, session.effort].filter(Boolean).join(' ')
       const isOpen = opened.includes(session.path)
       const prompt = promptRows(
         session.prompt,
@@ -501,7 +516,7 @@ export const register: Register = on => {
               wrap="truncate-end"
             >
               {state(session)} {named[session.threadId] ?? session.id}
-              {session.model && ` [${session.model}]`}{' '}
+              {model && ` [${model}]`}{' '}
               {session.cwd.split('/').pop()}
             </Text>
           </Box>

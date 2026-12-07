@@ -11,6 +11,7 @@ export type CodexSession = {
   path: string
   threadId: string
   model: string
+  effort: string
   cwd: string
   prompt: string
   entries: Entry[]

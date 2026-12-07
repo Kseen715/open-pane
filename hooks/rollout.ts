@@ -6,7 +6,7 @@ export type Parsed =
   | { kind: 'prompt'; text: string }
   | { kind: 'done' }
   | { kind: 'meta'; threadId: string; cwd: string; startedAt: number }
-  | { kind: 'model'; model: string }
+  | { kind: 'model'; model: string; effort: string }
   | undefined
 
 const OUTPUT_LINES = 2
@@ -17,6 +17,7 @@ type Payload = {
   type?: string
   id?: string
   model?: string
+  effort?: string | null
   cwd?: string
   timestamp?: string
   role?: string
@@ -109,7 +110,7 @@ export const parseLine = (line: string): Parsed => {
   if (record.type === 'response_item') return responseItem(payload)
   if (record.type === 'event_msg') return eventMsg(payload)
   if (record.type === 'turn_context' && payload.model) {
-    return { kind: 'model', model: payload.model }
+    return { kind: 'model', model: payload.model, effort: payload.effort ?? '' }
   }
   if (record.type === 'session_meta') {
     const startedAt = Date.parse(payload.timestamp ?? '')

@@ -15,11 +15,12 @@ const PANE = {
   viewport: { columns: 160, rows: 40 },
 } as const
 
-const session = (id: string, isDone: boolean) => ({
+const session = (id: string, isDone: boolean, effort = '') => ({
   id,
   path: `/r/${id}.jsonl`,
   threadId: `thread-${id}`,
   model: 'gpt-x',
+  effort,
   cwd: '/p/repo',
   prompt: `task ${id}`,
   entries: [{ kind: 'call', text: 'exec: ls' }],
@@ -33,13 +34,13 @@ const session = (id: string, isDone: boolean) => ({
 
 const STORED: { [key: string]: unknown } = {
   sessions: {
-    shape: 'sessions-5',
-    value: [session('aaaa', false), session('bbbb', true)],
+    shape: 'sessions-6',
+    value: [session('aaaa', false), session('bbbb', true, 'high')],
   },
   names: { shape: 'names-1', value: { 'thread-aaaa': 'Named thread' } },
 }
 
-test('each session gets a cell with state, name, model and prompt', async ($, on) => {
+test('each session gets a cell with state, name, model, effort and prompt', async ($, on) => {
   on('state.get', (_, e) => {
     const value = STORED[e.key]
     // A key never written is held at version 0.
@@ -51,7 +52,7 @@ test('each session gets a cell with state, name, model and prompt', async ($, on
   const running = await ui.find({ type: 'Text', text: /Named thread/ })
   expect(running?.text).toMatch(/running exec .*Named thread \[gpt-x\] repo/)
   const done = await ui.find({ type: 'Text', text: /^done bbbb/ })
-  expect(done?.text).toBe('done bbbb [gpt-x] repo')
+  expect(done?.text).toBe('done bbbb [gpt-x high] repo')
   expect((await ui.find({ type: 'Text', text: /task aaaa/ }))?.text).toBe(
     '> task aaaa',
   )
@@ -62,7 +63,7 @@ test('a session done over 30 s ago leaves the pane', async ($, on) => {
   const old = { ...session('cccc', true), mtimeMs: Date.now() - 31_000 }
   on('state.get', (_, e) => {
     const value =
-      e.key === 'sessions' ? { shape: 'sessions-5', value: [old] } : undefined
+      e.key === 'sessions' ? { shape: 'sessions-6', value: [old] } : undefined
     return { value: { value, version: value === undefined ? 0 : 1 } }
   })
 

@@ -9,7 +9,8 @@ Claude tool call that runs Codex ran (a Bash command with the word `codex`,
 or a tool whose name has `codex`), or up to 30 seconds after. Linux only
 (`/proc`). It tails Codex's rollout files,
 `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, once a second and shows, per
-session, its state (runs or done), id, folder and prompt, then the replies,
+session, its state (runs or done), id, model, reasoning effort when recorded,
+folder and prompt, then the replies,
 tool calls (`$`) and the first lines of their output. Up to 6 sessions, newest
 first. A rollout line over 4 MiB is skipped, with a note in its place.
 

@@ -67,6 +67,13 @@ test('prompt, finish, meta and junk', async () => {
   expect(parseLine(line('turn_context', { model: 'gpt-x' }))).toEqual({
     kind: 'model',
     model: 'gpt-x',
+    effort: '',
+  })
+  const context = line('turn_context', { model: 'gpt-x', effort: 'high' })
+  expect(parseLine(context)).toEqual({
+    kind: 'model',
+    model: 'gpt-x',
+    effort: 'high',
   })
 })
 
