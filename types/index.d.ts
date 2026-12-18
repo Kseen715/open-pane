@@ -41,6 +41,9 @@ export type Limits = { windows: Window[]; at: number };
 
 export type Tool = 'codex' | 'opencode' | 'claude';
 
+// A finished session the person dismissed, as last written then.
+export type Dismissed = { path: string; mtimeMs: number };
+
 declare module 'claude-code' {
   interface PluginState {
     'open-pane': {
@@ -64,6 +67,7 @@ declare module 'claude-code' {
       minute: Shaped<number>;
       second: Shaped<number>;
       expanded: Shaped<string[]>;
+      dismissed: Shaped<Dismissed[]>;
       names: Shaped<{ [threadId: string]: string }>;
     };
   }

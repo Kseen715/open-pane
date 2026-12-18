@@ -51,8 +51,11 @@ test('a cell shows state, name, model, effort and prompt', async ($, on) => {
 
   const running = await ui.find({ type: 'Text', text: /Named thread/ });
   expect(running?.text).toMatch(/running exec .*Named thread \[gpt-x\] repo/);
-  const done = await ui.find({ type: 'Text', text: /^codex done bbbb/ });
-  expect(done?.text).toBe('codex done bbbb [gpt-x high] repo');
+  const done = await ui.find({
+    type: 'Text',
+    text: /^codex done just now bbbb/,
+  });
+  expect(done?.text).toBe('codex done just now bbbb [gpt-x high] repo');
   expect((await ui.find({ type: 'Text', text: /task aaaa/ }))?.text).toBe(
     '> task aaaa',
   );
@@ -80,7 +83,7 @@ test('a finished session stays while there is room', async ($, on) => {
   });
 
   expect((await ui.find({ type: 'Text', text: /cccc/ }))?.text).toBe(
-    'codex done cccc [gpt-x] repo',
+    'codex done 10m ago cccc [gpt-x] repo',
   );
   await ui.unmount();
 });
@@ -107,7 +110,7 @@ test('a run that ended in trouble says how', async ($, on) => {
   });
 
   const header = await ui.find({ type: 'Text', text: /dddd/ });
-  expect(header?.text).toBe('codex interrupted dddd [gpt-x] repo');
+  expect(header?.text).toBe('codex interrupted just now dddd [gpt-x] repo');
   await ui.unmount();
 });
 
@@ -142,6 +145,78 @@ test('an open prompt offers less', async ($, on) => {
 
   const last = await ui.find({ type: 'Text', text: /three/ });
   expect(last?.text).toBe('  three less');
+  await ui.unmount();
+});
+
+test('a click on a finished header dismisses it', async ($, on) => {
+  let gone: unknown;
+  on('state.set', (_, e) => {
+    if (e.key === 'dismissed') gone = e.value;
+    return { value: { isSet: true, version: 2 } };
+  });
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [OLD_DONE] },
+  });
+
+  await ui.press({ key: 'dismiss-/r/cccc.jsonl' });
+  expect(gone).toEqual({
+    shape: 'dismissed-2',
+    value: [{ path: '/r/cccc.jsonl', mtimeMs: OLD_DONE.mtimeMs }],
+  });
+  await ui.unmount();
+});
+
+test('a dismissed session shows again once it writes again', async ($, on) => {
+  const resumed = session('gggg', true);
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [OLD_DONE, resumed] },
+    dismissed: {
+      shape: 'dismissed-2',
+      value: [
+        { path: '/r/cccc.jsonl', mtimeMs: OLD_DONE.mtimeMs },
+        { path: '/r/gggg.jsonl', mtimeMs: resumed.mtimeMs - 60_000 },
+      ],
+    },
+  });
+
+  expect(await ui.find({ type: 'Text', text: /cccc/ })).toBe(undefined);
+  expect(await ui.find({ type: 'Text', text: /gggg/ })).not.toBe(undefined);
+  await ui.unmount();
+});
+
+test('running sessions without a cell are counted', async ($, on) => {
+  const running = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'].map((id) =>
+    session(id, false),
+  );
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: running },
+  });
+
+  const note = await ui.find({ type: 'Text', text: /not shown/ });
+  expect(note?.text).toBe('1 more running session not shown');
+  await ui.unmount();
+});
+
+test('a narrow cell cuts the activity, not the session', async ($, on) => {
+  // Six sessions in 120 columns: three cells of 40, 36 for header text.
+  const others = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id) => session(id, false));
+  const stuck = {
+    ...session('bbbb2222', false),
+    activity: 'running exec_command',
+    mtimeMs: Date.now() - 240_000,
+  };
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [...others, stuck] },
+  });
+  await ui.redraw({
+    ...PANE.props,
+    bodyColumns: 120,
+    scroll: { offset: 0, bodyRows: 24 },
+  });
+
+  const header = (await ui.find({ type: 'Text', text: /bbbb2222/ }))?.text;
+  expect(header?.startsWith('codex running e… (quiet 4m)')).toBe(true);
+  expect((header ?? '').indexOf('bbbb2222') + 8).toBeLessThanOrEqual(36);
   await ui.unmount();
 });
 

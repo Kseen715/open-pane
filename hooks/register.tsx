@@ -3,6 +3,7 @@ import type { Hook, Register, RenderInput } from 'claude-code';
 
 import type {
   CodexSession,
+  Dismissed,
   Entry,
   Launch,
   Limits,
@@ -32,6 +33,8 @@ const MOST_ENTRIES = 300;
 const PROMPT_LINES = 2;
 // Entry rows an open prompt leaves below it.
 const OPEN_ENTRY_ROWS = 2;
+// Columns a header keeps for what its session does, however narrow.
+const MIN_WORD = 4;
 // Rows one call, output or thought may take; Codex's replies wrap whole.
 const MOST_ROWS = 3;
 // A Claude agent found finished longer ago than this was never shown here.
@@ -120,6 +123,11 @@ const second = atom({ plugin: 'open-pane', key: 'second' } as const, 0, {
 // Paths of the sessions whose whole prompt the person opened by a click.
 const expanded = atom({ plugin: 'open-pane', key: 'expanded' } as const, [], {
   shape: 'expanded-1',
+});
+// The finished sessions the person dismissed by a click, as last written
+// then: one that writes again, resumed, shows again.
+const dismissed = atom({ plugin: 'open-pane', key: 'dismissed' } as const, [], {
+  shape: 'dismissed-2',
 });
 const names = atom(
   { plugin: 'open-pane', key: 'names' } as const,
@@ -215,6 +223,14 @@ const ownersOf = async ($: Engine, self: string): Promise<cc.Owners> => {
 // keeps its cell until a running or newer session needs it.
 const byPriority = (a: CodexSession, b: CodexSession) =>
   Number(a.isDone) - Number(b.isDone) || b.mtimeMs - a.mtimeMs;
+
+// What a store keeps: every running session, and finished ones while they
+// rank among the first MOST_SESSIONS. The pane counts running ones it has
+// no cell for.
+const kept = <T extends CodexSession>(list: T[]) =>
+  [...list]
+    .sort(byPriority)
+    .filter((one, at) => !one.isDone || at < MOST_SESSIONS);
 
 const isLaunched = (startedAt: number, list: Launch[], tool: Launch['tool']) =>
   list.some(
@@ -360,11 +376,9 @@ const poll = async (
   const theirs = updated.filter((one) => one.isOurs === false);
   // Cells go in start order (the path holds the start time), so a write does
   // not move a session to another cell.
-  const newest = updated
-    .filter((one) => one.isOurs !== false)
-    .sort(byPriority)
-    .slice(0, MOST_SESSIONS)
-    .sort((a, b) => (a.path < b.path ? 1 : -1));
+  const newest = kept(updated.filter((one) => one.isOurs !== false)).sort(
+    (a, b) => (a.path < b.path ? 1 : -1),
+  );
   await update($, sessions, () => [...newest, ...theirs]);
 };
 
@@ -375,7 +389,7 @@ const sqlite = async ($: Engine, db: string, sql: string) => {
   const ran = await $.process
     .run(['sqlite3', '-readonly', '-json', db, sql])
     .catch(() => {
-      throw new Lasting('sqlite3 could not run');
+      throw new Lasting('sqlite3 could not run, is it on PATH?');
     });
   if (ran.exitCode === 0) return ran.stdout;
 
@@ -433,10 +447,9 @@ const pollOpencode = async ($: Engine, db: string, since: number) => {
     updated.every((one) => known.includes(one));
   if (isSame) return;
 
-  const newest = updated
-    .sort(byPriority)
-    .slice(0, MOST_SESSIONS)
-    .sort((a, b) => (a.threadId < b.threadId ? 1 : -1));
+  const newest = kept(updated).sort((a, b) =>
+    a.threadId < b.threadId ? 1 : -1,
+  );
   await update($, opencode, () => newest);
 };
 
@@ -496,13 +509,22 @@ const pollClaude = async ($: Engine, home: string, since: number) => {
       return readClaude($, session, source, owners);
     }),
   );
-  const kept = updated.sort(byPriority).slice(0, MOST_SESSIONS);
+  const left = kept(updated);
   const isSame =
-    kept.length === known.length && kept.every((one) => known.includes(one));
-  if (!isSame) await update($, claude, () => kept);
+    left.length === known.length && left.every((one) => known.includes(one));
+  if (!isSame) await update($, claude, () => left);
 };
 
-const isShown = (session: CodexSession) => session.isOurs === true;
+// A dismissed session comes back once it writes again: each CLI can resume
+// a session in place.
+const isShown = (session: CodexSession, gone: Dismissed[]) =>
+  session.isOurs === true &&
+  !(
+    session.isDone &&
+    gone.some(
+      (one) => one.path === session.path && session.mtimeMs <= one.mtimeMs,
+    )
+  );
 
 type Shown = CodexSession & { tool: Tool };
 
@@ -518,7 +540,7 @@ const everyone = async ($: Engine): Promise<Shown[]> => {
 
 const tick = async ($: Engine) => {
   const list = await everyone($);
-  const isRunning = list.some((one) => isShown(one) && !one.isDone);
+  const isRunning = list.some((one) => one.isOurs === true && !one.isDone);
   if (isRunning) await update($, second, () => Math.floor(Date.now() / 1000));
 };
 
@@ -618,8 +640,22 @@ const pollLimits = async ($: Engine, root: string) => {
 
 const quiet = (ms: number) => {
   const seconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  if (seconds < 60) return `${seconds}s`;
 
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m`;
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
+};
+
+// Finished ages redraw on the minute tick: no seconds, they would stand.
+const ago = (ms: number) => (ms < 60_000 ? 'just now' : `${quiet(ms)} ago`);
+
+// Cuts text to `room` columns with an ellipsis.
+const fit = (text: string, room: number) => {
+  const chars = [...text];
+
+  return chars.length <= room
+    ? text
+    : `${chars.slice(0, Math.max(1, room - 1)).join('')}…`;
 };
 
 // The prompt's rows and the word that toggles it, when the closed prompt
@@ -736,18 +772,38 @@ type Status = {
 // one whose log went quiet says for how long: a stuck agent stands out.
 const status = (session: CodexSession, now: number): Status => {
   const { isDone, activity } = session;
+  const ms = now - session.mtimeMs;
   const ended = { wait: '', isStalled: false };
   if (isDone && activity === SUCCEEDED) {
-    return { ...ended, word: 'done', color: 'green', isFaded: true };
-  }
-  if (isDone) return { ...ended, word: activity, color: 'red', isFaded: false };
+    const word = `done ${ago(ms)}`;
 
-  const ms = now - session.mtimeMs;
+    return { ...ended, word, color: 'green', isFaded: true };
+  }
+  if (isDone) {
+    const word = `${activity} ${ago(ms)}`;
+
+    return { ...ended, word, color: 'red', isFaded: false };
+  }
+
   const wait = ms < QUIET_SHOWN_MS ? '' : `(quiet ${quiet(ms)})`;
   const isStalled = ms >= STALLED_MS;
 
   return { word: activity, wait, isStalled, color: 'yellow', isFaded: false };
 };
+
+// The Agent tool's subagents are told apart from `claude -p` runs.
+const labelOf = (session: Shown) =>
+  session.tool === 'claude' && session.path.includes('/subagents/')
+    ? 'subagent'
+    : session.tool;
+
+// Lines under the limits: a lasting opencode problem, and the running
+// sessions that got no cell.
+const notesOf = (problem: string, unseen: number) => [
+  ...(problem ? [`opencode sessions not shown: ${problem}`] : []),
+  ...(unseen === 1 ? ['1 more running session not shown'] : []),
+  ...(unseen > 1 ? [`${unseen} more running sessions not shown`] : []),
+];
 
 const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   // Over 40 lines: the cells share the measures of the pane's one tree.
@@ -758,10 +814,13 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   await read($, second);
   const opened = await read($, expanded);
   const now = Date.now();
-  const shown = (await everyone($)).filter(isShown);
+  const stores = await everyone($);
+  const gone = await read($, dismissed);
+  const shown = stores.filter((one) => isShown(one, gone));
   // Running, then the newest, get a cell; each keeps its place among them.
   const newest = [...shown].sort(byPriority).slice(0, MOST_SESSIONS);
   const list = shown.filter((one) => newest.includes(one));
+  const unseen = shown.filter((one) => !one.isDone && !list.includes(one));
   const all = {
     codex: await read($, limits),
     claude: await read($, claudeLimits),
@@ -770,7 +829,7 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   const ran = await read($, used);
   const named = await read($, names);
   const problem = await read($, opencodeProblem);
-  const notes = problem ? [`opencode sessions not shown: ${problem}`] : [];
+  const notes = notesOf(problem, unseen.length);
   await read($, minute);
   // The tree fits the body exactly: it never scrolls, so the limits and
   // each session's header and prompt stay in view, the newest entries below.
@@ -782,7 +841,7 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   const cellWidth = Math.floor(width / columns);
   // A blank row between rows of cells keeps each session's rows together.
   const cellHeight = Math.floor((free - (rows - 1)) / rows);
-  const padding = columns > 1 ? 1 : 0;
+  const padding = columns > 1 ? 2 : 0;
 
   const cell = (session: Shown) => {
     const model = [session.model, session.effort].filter(Boolean).join(' ');
@@ -808,6 +867,23 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
     const waited = wait && (
       <Text color={isStalled ? 'red' : undefined}> {wait}</Text>
     );
+    // A narrow cell cuts what the session does before which session it is.
+    const name = named[session.threadId] ?? session.id;
+    const label = labelOf(session);
+    const fixed = [...[label, wait, name].filter(Boolean).join(' ')].length + 1;
+    const said = fit(word, Math.max(MIN_WORD, cellWidth - padding - 2 - fixed));
+    const dismiss = () =>
+      update($, dismissed, (list) => [
+        ...list.filter(({ path }) => stores.some((one) => one.path === path)),
+        { path: session.path, mtimeMs: session.mtimeMs },
+      ]);
+    const title = (
+      <Text bold={!isFaded} color={color} wrap="truncate-end">
+        {label} {said}
+        {waited} {name}
+        {model && ` [${model}]`} {session.cwd.split('/').pop()}
+      </Text>
+    );
 
     return (
       <Box
@@ -818,20 +894,26 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
         paddingRight={padding}
       >
         <Box flexDirection="row" height={1}>
-          {!session.isDone && (
-            <Box width={2}>
-              {Client ? (
+          <Box width={2}>
+            {!session.isDone &&
+              (Client ? (
                 <Client key={`spin-${session.path}`} module="./spinner.ts" />
               ) : (
                 <Text color="yellow">•</Text>
-              )}
-            </Box>
+              ))}
+          </Box>
+          {session.isDone ? (
+            <Button
+              key={`dismiss-${session.path}`}
+              plain
+              label={`Dismiss ${label} ${name}`}
+              onPress={dismiss}
+            >
+              {title}
+            </Button>
+          ) : (
+            title
           )}
-          <Text bold={!isFaded} color={color} wrap="truncate-end">
-            {session.tool} {word}
-            {waited} {named[session.threadId] ?? session.id}
-            {model && ` [${model}]`} {session.cwd.split('/').pop()}
-          </Text>
         </Box>
         {prompt.map((line, at) => (
           <Button key={`prompt-${session.path}-${at}`} plain onPress={toggle}>

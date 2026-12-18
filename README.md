@@ -47,11 +47,17 @@ when its process ends; its own subagents show too.
 ## Use
 
 Open the pane with `/open-pane`. Up to 6 sessions share it: running ones
-first, then the most recent. A finished session stays, dimmed, until a running
-or newer one needs its cell. A run that ended in trouble shows how in red. Each
-header starts with its CLI's name; a running session whose log has been quiet
-for 10 seconds says for how long, in red after 3 minutes. A prompt cut short
-ends with `more`: click it to read it whole.
+first, then the most recent. Running sessions past the sixth are counted in a
+line above the cells. A finished session stays, dimmed, with its age (`done
+12m ago`), until a running or newer one needs its cell; click its header to
+dismiss it. A run that ended in trouble shows how in red.
+
+Each header starts with its CLI's name, `subagent` for the Agent tool's
+subagents. A running session whose log has been quiet for 10 seconds says for
+how long, in red after 3 minutes; a narrow cell cuts what the session does
+before its name. A prompt cut short ends with `more`: click it to read it
+whole. Without a mouse, ctrl+x tab focuses the pane and Enter presses the
+prompt or header under the focus.
 
 Above the sessions the pane shows the rate limits of each CLI that ran an
 agent for this session: Codex's from its newest rollout, Claude's as the

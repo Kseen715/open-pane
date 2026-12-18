@@ -212,7 +212,7 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE_MOUNT });
   const agent = await ui.find({ type: 'Text', text: /probe agent/ });
   expect(agent?.text).toMatch(
-    /writing .*probe agent \[claude-haiku-5-5\] repo/,
+    /^subagent writing .*probe agent \[claude-haiku-5-5\] repo/,
   );
   expect((await ui.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
     /cli-run \[claude-haiku-5-5\]/,
@@ -229,7 +229,7 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   await clock.advance(1000);
   const after = await $.ui.mount({ ...PANE_MOUNT });
   expect((await after.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
-    /^claude done cli-run/,
+    /^claude done just now cli-run/,
   );
   await after.unmount();
 });
