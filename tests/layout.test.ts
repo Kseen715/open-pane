@@ -16,4 +16,15 @@ test('text wraps into rows of the cell width', async () => {
   expect(wrap('жжжж', 2)).toEqual(['жж', 'жж']);
   expect(wrap('', 4)).toEqual(['']);
   expect(wrap('ab', 0)).toEqual(['a', 'b']);
+  expect(wrap('The poll loop now skips', 9)).toEqual([
+    'The poll',
+    'loop now',
+    'skips',
+  ]);
+  expect(wrap('see /a/very/long/path ok', 8)).toEqual([
+    'see',
+    '/a/very/',
+    'long/pat',
+    'h ok',
+  ]);
 });

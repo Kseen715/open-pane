@@ -35,6 +35,9 @@ const PROMPT_LINES = 2;
 const OPEN_ENTRY_ROWS = 2;
 // Columns a header keeps for what its session does, however narrow.
 const MIN_WORD = 4;
+// Columns before a header's text: the spinner, or the `n: ` the engine
+// draws ahead of a Button with a hotkey.
+const LEAD = 3;
 // Rows one call, output or thought may take; Codex's replies wrap whole.
 const MOST_ROWS = 3;
 // A Claude agent found finished longer ago than this was never shown here.
@@ -44,6 +47,11 @@ const SUCCEEDED = 'succeeded';
 // A running session's log quiet this long says so; this long, in red.
 const QUIET_SHOWN_MS = 10_000;
 const STALLED_MS = 3 * 60_000;
+// How a Codex run ended that went quiet with no process holding its rollout:
+// killed mid-turn, it wrote no end. A new write brings it back.
+const LOST = 'lost';
+// The holder of a stalled rollout is asked at most this often.
+const LOST_CHECK_MS = 15_000;
 const LIMITS_GAP = '   ';
 // Each CLI's limits in this order, and its rows in the pane.
 const TOOLS: Tool[] = ['codex', 'claude', 'opencode'];
@@ -348,6 +356,29 @@ const readNew = async (
   return next;
 };
 
+const lostChecked = new Map<string, number>();
+
+// A running rollout quiet past the stall mark that no process holds open:
+// its Codex is gone. A failed check says nothing.
+const markLost = async ($: Engine, session: CodexSession) => {
+  const now = await $.clock.now();
+  const isStalled =
+    !session.isDone &&
+    session.isOurs === true &&
+    now - session.mtimeMs >= STALLED_MS;
+  const last = lostChecked.get(session.path) ?? 0;
+  if (!isStalled || now - last < LOST_CHECK_MS) return session;
+
+  lostChecked.set(session.path, now);
+  const { stdout } = await $.process
+    .run(['sh', '-c', OWNER_SH, 'owner', session.path])
+    .catch(() => ({ stdout: '?' }));
+
+  return stdout.trim() === ''
+    ? { ...session, isDone: true, activity: LOST }
+    : session;
+};
+
 const poll = async (
   $: Engine,
   root: string,
@@ -359,12 +390,18 @@ const poll = async (
   const list = await read($, launches);
   const owners = await ownersOf($, sessionId);
   const updated = await Promise.all(
-    found.map((file) => {
+    found.map(async (file) => {
       const session =
         known.find((one) => one.path === file.path) ?? fresh(file);
       const isNew = file.size > session.offset && session.isOurs !== false;
+      if (!isNew) return markLost($, session);
 
-      return isNew ? readNew($, session, file, list, owners) : session;
+      const isLost = session.isDone && session.activity === LOST;
+      const base = isLost
+        ? { ...session, isDone: false, activity: 'starting' }
+        : session;
+
+      return readNew($, base, file, list, owners);
     }),
   );
   const isSame =
@@ -515,15 +552,12 @@ const pollClaude = async ($: Engine, home: string, since: number) => {
   if (!isSame) await update($, claude, () => left);
 };
 
-// A dismissed session comes back once it writes again: each CLI can resume
-// a session in place.
+// A dismissed session, finished or stalled, comes back once it writes
+// again: each CLI can resume a session in place.
 const isShown = (session: CodexSession, gone: Dismissed[]) =>
   session.isOurs === true &&
-  !(
-    session.isDone &&
-    gone.some(
-      (one) => one.path === session.path && session.mtimeMs <= one.mtimeMs,
-    )
+  !gone.some(
+    (one) => one.path === session.path && session.mtimeMs <= one.mtimeMs,
   );
 
 type Shown = CodexSession & { tool: Tool };
@@ -655,7 +689,10 @@ const fit = (text: string, room: number) => {
 
   return chars.length <= room
     ? text
-    : `${chars.slice(0, Math.max(1, room - 1)).join('')}…`;
+    : `${chars
+        .slice(0, Math.max(1, room - 1))
+        .join('')
+        .trimEnd()}…`;
 };
 
 // The prompt's rows and the word that toggles it, when the closed prompt
@@ -805,12 +842,129 @@ const notesOf = (problem: string, unseen: number) => [
   ...(unseen > 1 ? [`${unseen} more running sessions not shown`] : []),
 ];
 
+type Elements = ReturnType<Engine['ui']['resolve']>;
+
+// What every cell of one drawing shares: its measures and the state read.
+type CellView = {
+  elements: Elements;
+  now: number;
+  opened: string[];
+  named: { [threadId: string]: string };
+  stores: Shown[];
+  list: Shown[];
+  width: number;
+  height: number;
+  padding: number;
+};
+
+const drawCell = ($: Engine, view: CellView, session: Shown) => {
+  // Over 40 lines: one cell's header, prompt and entries share its measures.
+  const { now, opened, named, stores, list, padding } = view;
+  const { width: cellWidth, height: cellHeight } = view;
+  const { Box, Text, Button } = view.elements;
+  // VS Code and the mobile apps draw no Client: a still dot stands in.
+  const Client = 'Client' in view.elements ? view.elements.Client : undefined;
+  const model = [session.model, session.effort].filter(Boolean).join(' ');
+  const isOpen = opened.includes(session.path);
+  const most = isOpen
+    ? Math.max(PROMPT_LINES, cellHeight - 1 - OPEN_ENTRY_ROWS)
+    : PROMPT_LINES;
+  const { rows: prompt, toggle: hint } = promptRows(
+    session.prompt,
+    cellWidth - padding - 2,
+    most,
+    isOpen,
+  );
+  const toggle = () =>
+    update($, expanded, (list) =>
+      list.includes(session.path)
+        ? list.filter((one) => one !== session.path)
+        : [...list, session.path],
+    );
+  const room = Math.max(1, cellHeight - 1 - prompt.length);
+  const rows = tailRows(session.entries, cellWidth - padding - 2, room);
+  const { word, wait, isStalled, color, isFaded } = status(session, now);
+  const waited = wait && (
+    <Text color={isStalled ? 'red' : undefined}> {wait}</Text>
+  );
+  // A narrow cell cuts what the session does before which session it is.
+  const name = named[session.threadId] ?? session.id;
+  const label = labelOf(session);
+  const fixed = [...[label, wait, name].filter(Boolean).join(' ')].length + 1;
+  const said = fit(
+    word,
+    Math.max(MIN_WORD, cellWidth - padding - LEAD - fixed),
+  );
+  const dismiss = () =>
+    update($, dismissed, (list) => [
+      ...list.filter(({ path }) => stores.some((one) => one.path === path)),
+      { path: session.path, mtimeMs: session.mtimeMs },
+    ]);
+  const canDismiss = session.isDone || isStalled;
+  const title = (
+    <Text bold={!isFaded} color={color} wrap="truncate-end">
+      {label} {said}
+      {waited} {name}
+      {model && ` [${model}]`} {session.cwd.split('/').pop()}
+    </Text>
+  );
+
+  return (
+    <Box
+      flexDirection="column"
+      width={cellWidth}
+      height={cellHeight}
+      overflow="hidden"
+      paddingRight={padding}
+    >
+      <Box flexDirection="row" height={1}>
+        {!canDismiss && (
+          <Box width={LEAD}>
+            {Client ? (
+              <Client key={`spin-${session.path}`} module="./spinner.ts" />
+            ) : (
+              <Text color="yellow">•</Text>
+            )}
+          </Box>
+        )}
+        {canDismiss ? (
+          // The engine draws its hotkey ahead, `n: `: the dismiss hint.
+          <Button
+            key={`dismiss-${session.path}`}
+            plain
+            hotkey={String(list.indexOf(session) + 1)}
+            label={`Dismiss ${label} ${name}`}
+            onPress={dismiss}
+          >
+            {title}
+          </Button>
+        ) : (
+          title
+        )}
+      </Box>
+      {prompt.map((line, at) => (
+        <Button key={`prompt-${session.path}-${at}`} plain onPress={toggle}>
+          <Text italic dimColor={isFaded}>
+            {at === 0 ? '> ' : '  '}
+            {line}
+            {at === prompt.length - 1 && hint && <Text dimColor> {hint}</Text>}
+          </Text>
+        </Button>
+      ))}
+      {rows.map((row) => (
+        <Text {...STYLES[row.kind]} dimColor={isFaded} wrap="truncate-end">
+          {row.isFirst && row.kind === 'call' ? '$ ' : '  '}
+          {row.text}
+        </Text>
+      ))}
+    </Box>
+  );
+};
+
 const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   // Over 40 lines: the cells share the measures of the pane's one tree.
   const elements = $.ui.resolve(e);
-  const { Box, Text, Button } = elements;
-  // VS Code and the mobile apps draw no Client: a still dot stands in.
-  const Client = 'Client' in elements ? elements.Client : undefined;
+  const { Box, Text } = elements;
   await read($, second);
   const opened = await read($, expanded);
   const now = Date.now();
@@ -843,98 +997,18 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   const cellHeight = Math.floor((free - (rows - 1)) / rows);
   const padding = columns > 1 ? 2 : 0;
 
-  const cell = (session: Shown) => {
-    const model = [session.model, session.effort].filter(Boolean).join(' ');
-    const isOpen = opened.includes(session.path);
-    const most = isOpen
-      ? Math.max(PROMPT_LINES, cellHeight - 1 - OPEN_ENTRY_ROWS)
-      : PROMPT_LINES;
-    const { rows: prompt, toggle: hint } = promptRows(
-      session.prompt,
-      cellWidth - padding - 2,
-      most,
-      isOpen,
-    );
-    const toggle = () =>
-      update($, expanded, (list) =>
-        list.includes(session.path)
-          ? list.filter((one) => one !== session.path)
-          : [...list, session.path],
-      );
-    const room = Math.max(1, cellHeight - 1 - prompt.length);
-    const rows = tailRows(session.entries, cellWidth - padding - 2, room);
-    const { word, wait, isStalled, color, isFaded } = status(session, now);
-    const waited = wait && (
-      <Text color={isStalled ? 'red' : undefined}> {wait}</Text>
-    );
-    // A narrow cell cuts what the session does before which session it is.
-    const name = named[session.threadId] ?? session.id;
-    const label = labelOf(session);
-    const fixed = [...[label, wait, name].filter(Boolean).join(' ')].length + 1;
-    const said = fit(word, Math.max(MIN_WORD, cellWidth - padding - 2 - fixed));
-    const dismiss = () =>
-      update($, dismissed, (list) => [
-        ...list.filter(({ path }) => stores.some((one) => one.path === path)),
-        { path: session.path, mtimeMs: session.mtimeMs },
-      ]);
-    const title = (
-      <Text bold={!isFaded} color={color} wrap="truncate-end">
-        {label} {said}
-        {waited} {name}
-        {model && ` [${model}]`} {session.cwd.split('/').pop()}
-      </Text>
-    );
-
-    return (
-      <Box
-        flexDirection="column"
-        width={cellWidth}
-        height={cellHeight}
-        overflow="hidden"
-        paddingRight={padding}
-      >
-        <Box flexDirection="row" height={1}>
-          <Box width={2}>
-            {!session.isDone &&
-              (Client ? (
-                <Client key={`spin-${session.path}`} module="./spinner.ts" />
-              ) : (
-                <Text color="yellow">•</Text>
-              ))}
-          </Box>
-          {session.isDone ? (
-            <Button
-              key={`dismiss-${session.path}`}
-              plain
-              label={`Dismiss ${label} ${name}`}
-              onPress={dismiss}
-            >
-              {title}
-            </Button>
-          ) : (
-            title
-          )}
-        </Box>
-        {prompt.map((line, at) => (
-          <Button key={`prompt-${session.path}-${at}`} plain onPress={toggle}>
-            <Text italic dimColor={isFaded}>
-              {at === 0 ? '> ' : '  '}
-              {line}
-              {at === prompt.length - 1 && hint && (
-                <Text dimColor> {hint}</Text>
-              )}
-            </Text>
-          </Button>
-        ))}
-        {rows.map((row) => (
-          <Text {...STYLES[row.kind]} dimColor={isFaded} wrap="truncate-end">
-            {row.isFirst && row.kind === 'call' ? '$ ' : '  '}
-            {row.text}
-          </Text>
-        ))}
-      </Box>
-    );
+  const view: CellView = {
+    elements,
+    now,
+    opened,
+    named,
+    stores,
+    list,
+    width: cellWidth,
+    height: cellHeight,
+    padding,
   };
+  const cell = (session: Shown) => drawCell($, view, session);
 
   const lines = Array.from({ length: rows }, (_, row) =>
     list.slice(row * columns, (row + 1) * columns),
@@ -959,8 +1033,8 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
       ))}
       {list.length === 0 && (
         <Text dimColor>
-          No agents yet. The Codex, opencode and Claude agents this session
-          starts show here.
+          No agents yet. When Claude runs Codex, opencode or claude -p, or
+          starts a subagent, it shows here.
         </Text>
       )}
       <Box flexDirection="column" gap={1}>

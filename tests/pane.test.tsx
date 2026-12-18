@@ -198,7 +198,7 @@ test('running sessions without a cell are counted', async ($, on) => {
 });
 
 test('a narrow cell cuts the activity, not the session', async ($, on) => {
-  // Six sessions in 120 columns: three cells of 40, 36 for header text.
+  // Six sessions in 120 columns: three cells of 40, 35 for header text.
   const others = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id) => session(id, false));
   const stuck = {
     ...session('bbbb2222', false),
@@ -215,8 +215,20 @@ test('a narrow cell cuts the activity, not the session', async ($, on) => {
   });
 
   const header = (await ui.find({ type: 'Text', text: /bbbb2222/ }))?.text;
-  expect(header?.startsWith('codex running e… (quiet 4m)')).toBe(true);
-  expect((header ?? '').indexOf('bbbb2222') + 8).toBeLessThanOrEqual(36);
+  expect(header?.startsWith('codex running… (quiet 4m)')).toBe(true);
+  expect((header ?? '').indexOf('bbbb2222') + 8).toBeLessThanOrEqual(35);
+  await ui.unmount();
+});
+
+test('a stalled header can be dismissed, by hotkey too', async ($, on) => {
+  const stalled = { ...session('ssss', false), mtimeMs: Date.now() - 600_000 };
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [session('live', false), stalled] },
+  });
+
+  const button = await ui.find({ key: 'dismiss-/r/ssss.jsonl' });
+  expect(button?.props.hotkey).toBe('2');
+  expect(await ui.find({ key: 'dismiss-/r/live.jsonl' })).toBe(undefined);
   await ui.unmount();
 });
 

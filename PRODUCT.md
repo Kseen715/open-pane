@@ -59,9 +59,11 @@ or proxied; the CLIs run as they normally would.
 
 - Up to 6 sessions, running ones first, then the newest; running ones past
   the sixth are counted. A finished one stays, with its age, until a running
-  or newer one needs its cell or the person dismisses it. Per session: the
+  or newer one needs its cell or the person dismisses it (a stalled one
+  too, by click or by the digit of its cell). Per session: the
   CLI (`subagent` for the Agent tool's), its state (what it does now, then
-  done, interrupted or failed), id, model,
+  done, interrupted, failed, or lost for a Codex run killed mid-turn), id,
+  model,
   reasoning effort when recorded, folder, prompt, then replies, tool calls
   (`$`) and the first lines of their output.
 - Limits row above the sessions: Codex from its newest rollout, Claude as the

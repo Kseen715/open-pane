@@ -27,15 +27,19 @@ export const grid = (count: number, width: number, height: number): Grid => {
 };
 
 // Cuts text into rows of at most `width` characters, so a cell can count
-// its rows before drawing. shortcut: one column per character, wide (CJK,
+// its rows before drawing: at the last space that fits, else mid-word for a
+// word longer than the row. shortcut: one column per character, wide (CJK,
 // emoji) characters overflow and get truncated; measure them if that shows.
 export const wrap = (text: string, width: number): string[] => {
-  const chars = [...text];
   const size = Math.max(1, width);
   const rows: string[] = [];
-  for (let i = 0; i < chars.length; i += size) {
-    rows.push(chars.slice(i, i + size).join(''));
+  let rest = [...text];
+  while (rest.length > size) {
+    const space = rest.lastIndexOf(' ', size);
+    const cut = space > 0 ? space : size;
+    rows.push(rest.slice(0, cut).join(''));
+    rest = rest.slice(space > 0 ? cut + 1 : cut);
   }
 
-  return rows.length > 0 ? rows : [''];
+  return rest.length > 0 || rows.length === 0 ? [...rows, rest.join('')] : rows;
 };

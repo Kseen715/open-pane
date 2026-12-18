@@ -41,7 +41,7 @@ export type Limits = { windows: Window[]; at: number };
 
 export type Tool = 'codex' | 'opencode' | 'claude';
 
-// A finished session the person dismissed, as last written then.
+// A finished or stalled session the person dismissed, as last written then.
 export type Dismissed = { path: string; mtimeMs: number };
 
 declare module 'claude-code' {

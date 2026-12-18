@@ -16,9 +16,11 @@ ended before the pane saw it, it falls back to time: the rollout began while a
 Claude tool call that runs Codex ran (a Bash command with the word `codex`, or a
 tool whose name has `codex`), or up to 30 seconds after. Linux only (`/proc`).
 It tails Codex's rollout files, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`,
-once a second and shows, per session, its state (runs, done, or interrupted
-when a turn was stopped), id, model, reasoning effort when recorded, folder and
-prompt, then the replies, tool calls (`$`) and the first lines of their output.
+once a second and shows, per session, its state (runs; done; interrupted
+when a turn was stopped; lost when it went quiet for 3 minutes and no Codex
+process holds its rollout any more, as after a kill), id, model, reasoning
+effort when recorded, folder and prompt, then the replies, tool calls (`$`)
+and the first lines of their output.
 A rollout line over 4 MiB is skipped, with a note in its place.
 
 ## opencode
@@ -49,8 +51,12 @@ when its process ends; its own subagents show too.
 Open the pane with `/open-pane`. Up to 6 sessions share it: running ones
 first, then the most recent. Running sessions past the sixth are counted in a
 line above the cells. A finished session stays, dimmed, with its age (`done
-12m ago`), until a running or newer one needs its cell; click its header to
-dismiss it. A run that ended in trouble shows how in red.
+12m ago`), until a running or newer one needs its cell. Its header starts
+with the digit of its cell (`2: codex done …`): click the header, or press
+the digit while the pane has the focus, to dismiss it. A running session
+quiet for 3 minutes can be dismissed the same way. A dismissed
+session comes back when it writes again. A run that ended in trouble shows how
+in red.
 
 Each header starts with its CLI's name, `subagent` for the Agent tool's
 subagents. A running session whose log has been quiet for 10 seconds says for
