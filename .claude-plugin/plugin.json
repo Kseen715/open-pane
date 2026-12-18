@@ -1,7 +1,7 @@
 {
-  "name": "codex-pane",
+  "name": "open-pane",
   "version": "0.1.0",
-  "description": "Live pane with the Codex sessions started while Claude runs",
+  "description": "Live pane with the Codex and opencode subagent sessions Claude starts",
   "types": "./types/index.d.ts",
   "author": {
     "name": "Denis Korenev"
