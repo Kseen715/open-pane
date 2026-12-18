@@ -149,7 +149,7 @@ test('an opencode run from Bash gets a cell from sqlite', async ($, on) => {
     viewport: { columns: 120, rows: 30 },
   });
   const header = await ui.find({ type: 'Text', text: /fix-tests/ });
-  expect(header?.text).toMatch(/working .*fix-tests \[qwen4-200k high\] repo/);
+  expect(header?.text).toMatch(/working \[qwen4-200k high\] fix-tests repo/);
   expect((await ui.find({ type: 'Text', text: /run ls/ }))?.text).toBe(
     '> run ls',
   );

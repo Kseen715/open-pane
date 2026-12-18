@@ -50,12 +50,12 @@ test('a cell shows state, name, model, effort and prompt', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' });
 
   const running = await ui.find({ type: 'Text', text: /Named thread/ });
-  expect(running?.text).toMatch(/running exec .*Named thread \[gpt-x\] repo/);
+  expect(running?.text).toMatch(/running exec \[gpt-x\] Named thread repo/);
   const done = await ui.find({
     type: 'Text',
-    text: /^codex done just now bbbb/,
+    text: /^codex done just now \[gpt-x high\] bbbb/,
   });
-  expect(done?.text).toBe('codex done just now bbbb [gpt-x high] repo');
+  expect(done?.text).toBe('codex done just now [gpt-x high] bbbb repo');
   expect((await ui.find({ type: 'Text', text: /task aaaa/ }))?.text).toBe(
     '> task aaaa',
   );
@@ -83,7 +83,7 @@ test('a finished session stays while there is room', async ($, on) => {
   });
 
   expect((await ui.find({ type: 'Text', text: /cccc/ }))?.text).toBe(
-    'codex done 10m ago cccc [gpt-x] repo',
+    'codex done 10m ago [gpt-x] cccc repo',
   );
   await ui.unmount();
 });
@@ -110,7 +110,7 @@ test('a run that ended in trouble says how', async ($, on) => {
   });
 
   const header = await ui.find({ type: 'Text', text: /dddd/ });
-  expect(header?.text).toBe('codex interrupted just now dddd [gpt-x] repo');
+  expect(header?.text).toBe('codex interrupted just now [gpt-x] dddd repo');
   await ui.unmount();
 });
 
@@ -121,7 +121,7 @@ test('a running session quiet for minutes says so', async ($, on) => {
   });
 
   const header = await ui.find({ type: 'Text', text: /eeee/ });
-  expect(header?.text).toBe('codex running exec (quiet 3m) eeee [gpt-x] repo');
+  expect(header?.text).toBe('codex running exec (quiet 3m) [gpt-x] eeee repo');
   await ui.unmount();
 });
 
@@ -197,7 +197,7 @@ test('running sessions without a cell are counted', async ($, on) => {
   await ui.unmount();
 });
 
-test('a narrow cell cuts the activity, not the session', async ($, on) => {
+test('a narrow cell cuts the activity, not the model', async ($, on) => {
   // Six sessions in 120 columns: three cells of 40, 35 for header text.
   const others = ['n1', 'n2', 'n3', 'n4', 'n5'].map((id) => session(id, false));
   const stuck = {
@@ -215,8 +215,8 @@ test('a narrow cell cuts the activity, not the session', async ($, on) => {
   });
 
   const header = (await ui.find({ type: 'Text', text: /bbbb2222/ }))?.text;
-  expect(header?.startsWith('codex running… (quiet 4m)')).toBe(true);
-  expect((header ?? '').indexOf('bbbb2222') + 8).toBeLessThanOrEqual(35);
+  expect(header).toMatch(/^codex running e… \(quiet 4m\) \[gpt-x\]/);
+  expect((header ?? '').indexOf('[gpt-x]') + 7).toBeLessThanOrEqual(35);
   await ui.unmount();
 });
 

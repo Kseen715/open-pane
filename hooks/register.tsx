@@ -270,10 +270,12 @@ const drawCell = ($: Engine, view: CellView, session: Shown) => {
   const waited = wait && (
     <Text color={isStalled ? 'red' : undefined}> {wait}</Text>
   );
-  // A narrow cell cuts what the session does before which session it is.
+  // A narrow cell cuts what the session does before its model, and the edge
+  // cuts which session it is: its cell number and prompt tell that too.
   const name = named[session.threadId] ?? session.id;
   const label = labelOf(session);
-  const fixed = [...[label, wait, name].filter(Boolean).join(' ')].length + 1;
+  const tag = model && `[${model}]`;
+  const fixed = [...[label, wait, tag].filter(Boolean).join(' ')].length + 1;
   const said = fit(
     word,
     Math.max(MIN_WORD, cellWidth - padding - LEAD - fixed),
@@ -287,8 +289,8 @@ const drawCell = ($: Engine, view: CellView, session: Shown) => {
   const title = (
     <Text bold={!isFaded} color={color} wrap="truncate-end">
       {label} {said}
-      {waited} {name}
-      {model && ` [${model}]`} {session.cwd.split('/').pop()}
+      {waited}
+      {tag && ` ${tag}`} {name} {session.cwd.split('/').pop()}
     </Text>
   );
 

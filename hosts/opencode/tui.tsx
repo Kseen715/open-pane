@@ -100,7 +100,8 @@ const Cell = (props: { api: Api; cell: Cell; now: number }) => {
   const label = labelOf(session);
   const model = [session.model, session.effort].filter(Boolean).join(' ');
   const folder = session.cwd.split('/').pop() ?? '';
-  const fixed = [...[label, wait, name].filter(Boolean).join(' ')].length + 1;
+  const tag = model && `[${model}]`;
+  const fixed = [...[label, wait, tag].filter(Boolean).join(' ')].length + 1;
   const said = fit(word, Math.max(MIN_WORD, width - LEAD - fixed));
   const prompt = promptRows(session.prompt, width, PROMPT_LINES, false).rows;
   const room = Math.max(1, height - 1 - prompt.length);
@@ -120,11 +121,9 @@ const Cell = (props: { api: Api; cell: Cell; now: number }) => {
           style={{ fg: isStalled ? api.theme.text.feedback.error.base : muted }}
         >
           {wait ? ` ${wait}` : ''}
-        </span>{' '}
-        {name}
-        <span style={{ fg: muted }}>
-          {model ? ` [${model}]` : ''} {folder}
         </span>
+        <span style={{ fg: muted }}>{tag ? ` ${tag}` : ''}</span> {name}
+        <span style={{ fg: muted }}> {folder}</span>
       </text>
       <For each={prompt}>
         {(line, at) => (

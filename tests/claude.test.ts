@@ -228,10 +228,10 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE_MOUNT });
   const agent = await ui.find({ type: 'Text', text: /probe agent/ });
   expect(agent?.text).toMatch(
-    /^subagent writing .*probe agent \[claude-haiku-5-5\] repo/,
+    /^subagent writing \[claude-haiku-5-5\] probe agent repo/,
   );
   expect((await ui.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
-    /cli-run \[claude-haiku-5-5\]/,
+    /\[claude-haiku-5-5\] cli-run/,
   );
   expect(await ui.find({ type: 'Text', text: /oc-run/ })).toBeUndefined();
   expect(await ui.find({ type: 'Text', text: /their-run/ })).toBeUndefined();
@@ -245,7 +245,7 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   await clock.advance(1000);
   const after = await $.ui.mount({ ...PANE_MOUNT });
   expect((await after.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
-    /^claude done just now cli-run/,
+    /^claude done just now \[claude-haiku-5-5\] cli-run/,
   );
   await after.unmount();
 
@@ -253,7 +253,7 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   await clock.advance(1000);
   const later = await $.ui.mount({ ...PANE_MOUNT });
   expect((await later.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
-    /^claude done just now cli-run/,
+    /^claude done just now \[claude-haiku-5-5\] cli-run/,
   );
   await later.unmount();
 });
