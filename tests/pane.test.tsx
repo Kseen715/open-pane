@@ -25,7 +25,7 @@ const session = (id: string, isDone: boolean, effort = '') => ({
   prompt: `task ${id}`,
   entries: [{ kind: 'call', text: 'exec: ls' }],
   isDone,
-  activity: 'running exec',
+  activity: isDone ? 'succeeded' : 'running exec',
   isOurs: true,
   isSkipping: false,
   offset: 0,
@@ -34,7 +34,7 @@ const session = (id: string, isDone: boolean, effort = '') => ({
 
 const STORED: { [key: string]: unknown } = {
   sessions: {
-    shape: 'sessions-6',
+    shape: 'sessions-7',
     value: [session('aaaa', false), session('bbbb', true, 'high')],
   },
   names: { shape: 'names-1', value: { 'thread-aaaa': 'Named thread' } },
@@ -51,25 +51,110 @@ test('a cell shows state, name, model, effort and prompt', async ($, on) => {
 
   const running = await ui.find({ type: 'Text', text: /Named thread/ });
   expect(running?.text).toMatch(/running exec .*Named thread \[gpt-x\] repo/);
-  const done = await ui.find({ type: 'Text', text: /^done bbbb/ });
-  expect(done?.text).toBe('done bbbb [gpt-x high] repo');
+  const done = await ui.find({ type: 'Text', text: /^codex done bbbb/ });
+  expect(done?.text).toBe('codex done bbbb [gpt-x high] repo');
   expect((await ui.find({ type: 'Text', text: /task aaaa/ }))?.text).toBe(
     '> task aaaa',
   );
   await ui.unmount();
 });
 
-test('a session done over 30 s ago leaves the pane', async ($, on) => {
-  const old = { ...session('cccc', true), mtimeMs: Date.now() - 31_000 };
+const mountWith = async (
+  $: Parameters<Parameters<typeof test>[1]>[0],
+  on: Parameters<Parameters<typeof test>[1]>[1],
+  stored: { [key: string]: unknown },
+) => {
   on('state.get', (_, e) => {
-    const value =
-      e.key === 'sessions' ? { shape: 'sessions-6', value: [old] } : undefined;
+    const value = stored[e.key];
     return { value: { value, version: value === undefined ? 0 : 1 } };
   });
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' });
+  return $.ui.mount({ ...PANE, surface: 'terminal' });
+};
+
+const OLD_DONE = { ...session('cccc', true), mtimeMs: Date.now() - 600_000 };
+
+test('a finished session stays while there is room', async ($, on) => {
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [OLD_DONE] },
+  });
+
+  expect((await ui.find({ type: 'Text', text: /cccc/ }))?.text).toBe(
+    'codex done cccc [gpt-x] repo',
+  );
+  await ui.unmount();
+});
+
+test('running sessions take the cell of a finished one', async ($, on) => {
+  // Six running sessions, older than it, take every cell.
+  const running = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((id) => ({
+    ...session(id, false),
+    mtimeMs: Date.now() - 900_000,
+  }));
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [...running, OLD_DONE] },
+  });
 
   expect(await ui.find({ type: 'Text', text: /cccc/ })).toBe(undefined);
+  expect(await ui.find({ type: 'Text', text: /r6/ })).not.toBe(undefined);
+  await ui.unmount();
+});
+
+test('a run that ended in trouble says how', async ($, on) => {
+  const stopped = { ...session('dddd', true), activity: 'interrupted' };
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [stopped] },
+  });
+
+  const header = await ui.find({ type: 'Text', text: /dddd/ });
+  expect(header?.text).toBe('codex interrupted dddd [gpt-x] repo');
+  await ui.unmount();
+});
+
+test('a running session quiet for minutes says so', async ($, on) => {
+  const stuck = { ...session('eeee', false), mtimeMs: Date.now() - 200_000 };
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [stuck] },
+  });
+
+  const header = await ui.find({ type: 'Text', text: /eeee/ });
+  expect(header?.text).toBe('codex running exec (quiet 3m) eeee [gpt-x] repo');
+  await ui.unmount();
+});
+
+const LONG = { ...session('ffff', false), prompt: 'one\ntwo\nthree' };
+
+test('a cut prompt offers more', async ($, on) => {
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [LONG] },
+  });
+
+  const last = await ui.find({ type: 'Text', text: /two/ });
+  expect(last?.text).toBe('  two… more');
+  await ui.unmount();
+});
+
+test('an open prompt offers less', async ($, on) => {
+  const ui = await mountWith($, on, {
+    sessions: { shape: 'sessions-7', value: [LONG] },
+    expanded: { shape: 'expanded-1', value: [LONG.path] },
+  });
+
+  const last = await ui.find({ type: 'Text', text: /three/ });
+  expect(last?.text).toBe('  three less');
+  await ui.unmount();
+});
+
+test('a lasting opencode problem takes one line', async ($, on) => {
+  const ui = await mountWith($, on, {
+    opencodeProblem: {
+      shape: 'opencodeProblem-1',
+      value: 'sqlite3 could not run',
+    },
+  });
+
+  const note = await ui.find({ type: 'Text', text: /opencode sessions/ });
+  expect(note?.text).toBe('opencode sessions not shown: sqlite3 could not run');
   await ui.unmount();
 });
 

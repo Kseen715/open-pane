@@ -4,7 +4,8 @@ import type { Entry } from '../types';
 export type Parsed =
   | { kind: 'entries'; entries: Entry[]; activity: string }
   | { kind: 'prompt'; text: string }
-  | { kind: 'done' }
+  // `outcome` only when the turn did not complete, as Codex gave it.
+  | { kind: 'done'; outcome?: string }
   | { kind: 'meta'; threadId: string; cwd: string; startedAt: number }
   | { kind: 'model'; model: string; effort: string }
   | undefined;
@@ -28,6 +29,7 @@ type Payload = {
   content?: Part[];
   summary?: Part[];
   item?: { type?: string; content?: Part[] };
+  reason?: string;
 };
 
 const texts = (parts: Part[] | undefined): string =>
@@ -90,6 +92,9 @@ const responseItem = (payload: Payload): Parsed => {
 
 const eventMsg = (payload: Payload): Parsed => {
   if (payload.type === 'task_complete') return { kind: 'done' };
+  if (payload.type === 'turn_aborted') {
+    return { kind: 'done', outcome: payload.reason || 'aborted' };
+  }
 
   const { item } = payload;
   const isPrompt =

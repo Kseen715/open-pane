@@ -52,6 +52,11 @@ test('prompt, finish, meta and junk', async () => {
   expect(parseLine(line('event_msg', { type: 'task_complete' }))).toEqual({
     kind: 'done',
   });
+  const aborted = { type: 'turn_aborted', reason: 'interrupted' };
+  expect(parseLine(line('event_msg', aborted))).toEqual({
+    kind: 'done',
+    outcome: 'interrupted',
+  });
   const meta = line('session_meta', {
     id: 't1',
     cwd: '/p',

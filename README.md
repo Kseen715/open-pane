@@ -16,10 +16,10 @@ ended before the pane saw it, it falls back to time: the rollout began while a
 Claude tool call that runs Codex ran (a Bash command with the word `codex`, or a
 tool whose name has `codex`), or up to 30 seconds after. Linux only (`/proc`).
 It tails Codex's rollout files, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`,
-once a second and shows, per session, its state (runs or done), id, model,
-reasoning effort when recorded, folder and prompt, then the replies, tool calls
-(`$`) and the first lines of their output. Up to 6 sessions, newest first. A
-rollout line over 4 MiB is skipped, with a note in its place.
+once a second and shows, per session, its state (runs, done, or interrupted
+when a turn was stopped), id, model, reasoning effort when recorded, folder and
+prompt, then the replies, tool calls (`$`) and the first lines of their output.
+A rollout line over 4 MiB is skipped, with a note in its place.
 
 ## opencode
 
@@ -27,7 +27,10 @@ An opencode session (`opencode run`) is Claude's when it was created while a
 Claude Bash command with `opencode run` ran, or up to 30 seconds after. opencode
 runs them in its background service and keeps them in SQLite, so the pane reads
 `~/.local/share/opencode/opencode.db` read-only with the `sqlite3` CLI, which
-must be on PATH, and shows a step once opencode has written it.
+must be on PATH, and shows a step once opencode has written it. A session that
+ended `interrupted` or `failed` says so in its header. When `sqlite3` is
+missing or the database is a version the pane cannot read, one dim line says
+so once opencode ran.
 
 ## Claude Code
 
@@ -43,7 +46,12 @@ when its process ends; its own subagents show too.
 
 ## Use
 
-Open the pane with `/open-pane`. Up to 6 sessions share it.
+Open the pane with `/open-pane`. Up to 6 sessions share it: running ones
+first, then the most recent. A finished session stays, dimmed, until a running
+or newer one needs its cell. A run that ended in trouble shows how in red. Each
+header starts with its CLI's name; a running session whose log has been quiet
+for 10 seconds says for how long, in red after 3 minutes. A prompt cut short
+ends with `more`: click it to read it whole.
 
 Above the sessions the pane shows the rate limits of each CLI that ran an
 agent for this session: Codex's from its newest rollout, Claude's as the

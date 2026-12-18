@@ -38,6 +38,8 @@ README.md says what it does for a user; this file is how to change it.
 - A stored value outlives a reload: when the fields of an atom's value
   change, bump its `shape` tag (`sessions-6` to `sessions-7`).
 - A poll that fails must leave the pane working: catch it, show nothing.
+  A failure that lasts until the person acts (no `sqlite3`, an opencode
+  database this pane cannot read) gets one dim line naming it.
 - Linux only (`/proc`, `pgrep`). opencode support needs `sqlite3` on PATH.
 - opencode's background service keeps the environment of whoever started
   it, a Claude session's `CLAUDE_CODE_SESSION_ID` included: for a process

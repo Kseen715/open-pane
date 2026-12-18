@@ -10,7 +10,13 @@ import type {
   Window,
 } from '../types';
 import { grid, wrap } from './layout';
-import { describe, fromClaude, fromOpencode, lastLimits } from './limits';
+import {
+  describe,
+  fromClaude,
+  fromOpencode,
+  lastLimits,
+  NEAR_PERCENT,
+} from './limits';
 import * as cc from './claude';
 import * as oc from './opencode';
 import { firstNewline, parseLine, utf8Length } from './rollout';
@@ -24,23 +30,32 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MOST_SESSIONS = 6;
 const MOST_ENTRIES = 300;
 const PROMPT_LINES = 2;
+// Entry rows an open prompt leaves below it.
+const OPEN_ENTRY_ROWS = 2;
 // Rows one call, output or thought may take; Codex's replies wrap whole.
 const MOST_ROWS = 3;
-// A finished session stays in view this long after its last write.
-const DONE_SHOWN_MS = 30_000;
+// A Claude agent found finished longer ago than this was never shown here.
+const DONE_READ_MS = 30_000;
+// How a done session that met no trouble ended.
+const SUCCEEDED = 'succeeded';
+// A running session's log quiet this long says so; this long, in red.
+const QUIET_SHOWN_MS = 10_000;
+const STALLED_MS = 3 * 60_000;
 const LIMITS_GAP = '   ';
-// A CLI that ran no agent here shows its limits only this close to one.
-const NEAR_PERCENT = 90;
 // Each CLI's limits in this order, and its rows in the pane.
 const TOOLS: Tool[] = ['codex', 'claude', 'opencode'];
 // opencode asks its Console over the network: it must not hold the poll.
 const OPENCODE_LIMITS_MS = 15_000;
-const COLORS = {
-  say: undefined,
-  think: 'gray',
-  call: 'cyan',
-  output: 'gray',
+// Thoughts and output share the quiet gray; italic tells a thought apart
+// where a theme draws no color.
+const STYLES = {
+  say: {},
+  think: { color: 'gray', italic: true },
+  call: { color: 'cyan' },
+  output: { color: 'gray' },
 } as const;
+// A limit window this full draws bold: a quiet step before red.
+const WARN_PERCENT = 75;
 // The newest token_count sits near a rollout's end.
 const LIMITS_TAIL = 256 * 1024;
 // Codex writes its first line a moment after the command starts, or after a
@@ -67,7 +82,7 @@ done`;
 
 // Change a tag when its value's fields change: a reload keeps old values.
 const sessions = atom({ plugin: 'open-pane', key: 'sessions' } as const, [], {
-  shape: 'sessions-6',
+  shape: 'sessions-7',
 });
 const startedAt = atom({ plugin: 'open-pane', key: 'startedAt' } as const, 0, {
   shape: 'startedAt-1',
@@ -84,6 +99,11 @@ const opencodeLimits = atom(
   { plugin: 'open-pane', key: 'opencodeLimits' } as const,
   null,
   { shape: 'opencodeLimits-1' },
+);
+const opencodeProblem = atom(
+  { plugin: 'open-pane', key: 'opencodeProblem' } as const,
+  '',
+  { shape: 'opencodeProblem-1' },
 );
 const used = atom({ plugin: 'open-pane', key: 'used' } as const, [], {
   shape: 'used-1',
@@ -112,10 +132,10 @@ const launches = atom({ plugin: 'open-pane', key: 'launches' } as const, [], {
   shape: 'launches-2',
 });
 const opencode = atom({ plugin: 'open-pane', key: 'opencode' } as const, [], {
-  shape: 'opencode-1',
+  shape: 'opencode-2',
 });
 const claude = atom({ plugin: 'open-pane', key: 'claude' } as const, [], {
-  shape: 'claude-1',
+  shape: 'claude-2',
 });
 
 type Engine = Parameters<Hook<'session.start'>>[0];
@@ -191,6 +211,11 @@ const ownersOf = async ($: Engine, self: string): Promise<cc.Owners> => {
   };
 };
 
+// Running sessions first, then the most recently written: a finished one
+// keeps its cell until a running or newer session needs it.
+const byPriority = (a: CodexSession, b: CodexSession) =>
+  Number(a.isDone) - Number(b.isDone) || b.mtimeMs - a.mtimeMs;
+
 const isLaunched = (startedAt: number, list: Launch[], tool: Launch['tool']) =>
   list.some(
     (one) =>
@@ -212,7 +237,8 @@ const apply = (
   for (const parsed of text.split('\n').flatMap((line) => parse(line))) {
     if (parsed?.kind === 'entries') {
       added.push(...parsed.entries);
-      activity = parsed.activity;
+      // A done session stays done, and keeps how it ended, until a prompt.
+      if (!isDone) activity = parsed.activity;
     }
     if (parsed?.kind === 'meta') {
       threadId = parsed.threadId;
@@ -230,7 +256,10 @@ const apply = (
       isDone = false;
       activity = 'starting';
     }
-    if (parsed?.kind === 'done') isDone = true;
+    if (parsed?.kind === 'done') {
+      isDone = true;
+      activity = parsed.outcome ?? SUCCEEDED;
+    }
   }
   const entries = [...session.entries, ...added].slice(-MOST_ENTRIES);
 
@@ -329,21 +358,42 @@ const poll = async (
 
   // Sessions found not ours stay listed, unread, so they are not read again.
   const theirs = updated.filter((one) => one.isOurs === false);
-  // The most recently written keep a cell; cells go in start order (the path
-  // holds the start time), so a write does not move a session to another cell.
+  // Cells go in start order (the path holds the start time), so a write does
+  // not move a session to another cell.
   const newest = updated
     .filter((one) => one.isOurs !== false)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .sort(byPriority)
     .slice(0, MOST_SESSIONS)
     .sort((a, b) => (a.path < b.path ? 1 : -1));
   await update($, sessions, () => [...newest, ...theirs]);
 };
 
-const sqlite = async ($: Engine, db: string, sql: string) => {
-  const ran = await $.process.run(['sqlite3', '-readonly', '-json', db, sql]);
-  if (ran.exitCode !== 0) throw new Error(ran.stderr);
+// A failure that lasts until the person fixes it: the pane names it.
+class Lasting extends Error {}
 
-  return ran.stdout;
+const sqlite = async ($: Engine, db: string, sql: string) => {
+  const ran = await $.process
+    .run(['sqlite3', '-readonly', '-json', db, sql])
+    .catch(() => {
+      throw new Lasting('sqlite3 could not run');
+    });
+  if (ran.exitCode === 0) return ran.stdout;
+
+  const problem = oc.lastingProblem(ran.stderr);
+  throw problem ? new Lasting(problem) : new Error(ran.stderr);
+};
+
+// A poll that passed clears the problem; one that failed for a passing
+// reason leaves it as it was, so a single failure shows nothing.
+const noteProblem = async ($: Engine, polled: Promise<boolean | void>) => {
+  const problem = await polled.then(
+    (asked) => (asked === false ? undefined : ''),
+    (error) => (error instanceof Lasting ? error.message : undefined),
+  );
+  const known = await read($, opencodeProblem);
+  if (problem !== undefined && problem !== known) {
+    await update($, opencodeProblem, () => problem);
+  }
 };
 
 // shortcut: Claude's by launch window alone, so an opencode session the person
@@ -356,8 +406,9 @@ const pollOpencode = async ($: Engine, db: string, since: number) => {
     (one) =>
       one.tool === 'opencode' && (one.to === 0 || now - one.to < GRACE_MS),
   );
-  // No sqlite3 run each second for a session that never ran opencode.
-  if (!isLaunching && known.every((one) => one.isDone)) return;
+  // No sqlite3 run each second for a session that never ran opencode. False:
+  // the database was not asked, so a problem with it stays as it was.
+  if (!isLaunching && known.every((one) => one.isDone)) return false;
 
   const rows = oc.parseJson<oc.SessionRow>(
     await sqlite($, db, oc.sessionsSql(since)),
@@ -383,14 +434,14 @@ const pollOpencode = async ($: Engine, db: string, since: number) => {
   if (isSame) return;
 
   const newest = updated
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .sort(byPriority)
     .slice(0, MOST_SESSIONS)
     .sort((a, b) => (a.threadId < b.threadId ? 1 : -1));
   await update($, opencode, () => newest);
 };
 
 const isRecent = (one: { isDone: boolean; mtimeMs: number }, now: number) =>
-  !one.isDone || now - one.mtimeMs < DONE_SHOWN_MS;
+  !one.isDone || now - one.mtimeMs < DONE_READ_MS;
 
 // A source is read while it runs or shortly after; a run whose process ended
 // is done once the rest of its transcript is read.
@@ -406,8 +457,9 @@ const readClaude = async (
 
   const parse = cc.parseClaudeLine;
   const read = await readNew($, session, source, [], owners, parse);
+  const activity = source.isDone ? SUCCEEDED : read.activity;
 
-  return { ...read, isDone: source.isDone };
+  return { ...read, isDone: source.isDone, activity };
 };
 
 const pollClaude = async ($: Engine, home: string, since: number) => {
@@ -444,29 +496,30 @@ const pollClaude = async ($: Engine, home: string, since: number) => {
       return readClaude($, session, source, owners);
     }),
   );
-  const kept = updated.filter((one) => isRecent(one, now));
+  const kept = updated.sort(byPriority).slice(0, MOST_SESSIONS);
   const isSame =
     kept.length === known.length && kept.every((one) => known.includes(one));
   if (!isSame) await update($, claude, () => kept);
 };
 
-const isShown = (session: CodexSession, now: number) =>
-  session.isOurs === true &&
-  (!session.isDone || now - session.mtimeMs < DONE_SHOWN_MS);
+const isShown = (session: CodexSession) => session.isOurs === true;
 
-const everyone = async ($: Engine) => [
-  ...(await read($, sessions)),
-  ...(await read($, opencode)),
-  ...(await read($, claude)),
-];
+type Shown = CodexSession & { tool: Tool };
+
+const everyone = async ($: Engine): Promise<Shown[]> => {
+  const of = (tool: Tool) => (one: CodexSession) => ({ ...one, tool });
+
+  return [
+    ...(await read($, sessions)).map(of('codex')),
+    ...(await read($, opencode)).map(of('opencode')),
+    ...(await read($, claude)).map(of('claude')),
+  ];
+};
 
 const tick = async ($: Engine) => {
   const list = await everyone($);
-  const now = Date.now();
-  const isRunning = list.some((one) => isShown(one, now) && !one.isDone);
-  const isLeaving = list.some((one) => isShown(one, now) && one.isDone);
-  if (isRunning || isLeaving)
-    await update($, second, () => Math.floor(Date.now() / 1000));
+  const isRunning = list.some((one) => isShown(one) && !one.isDone);
+  if (isRunning) await update($, second, () => Math.floor(Date.now() / 1000));
 };
 
 let limitsSource = '';
@@ -563,37 +616,45 @@ const pollLimits = async ($: Engine, root: string) => {
   if (found) await update($, limits, () => found);
 };
 
-// How long the log has been quiet: a long wait on one step stands out.
 const quiet = (ms: number) => {
   const seconds = Math.max(0, Math.floor(ms / 1000));
 
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m`;
 };
 
-// The prompt's rows: closed, its first non-empty lines cut at the edge;
-// open, all of it wrapped, as far as `most` rows go.
+// The prompt's rows and the word that toggles it, when the closed prompt
+// hides some: closed, its first lines cut at the edge; open, all of it
+// wrapped, as far as `most` rows go. The word ends the last row; an open
+// prompt whose last row has no room for it goes without.
 const promptRows = (
   prompt: string,
   width: number,
   most: number,
   isOpen: boolean,
-): string[] => {
+) => {
   const lines = prompt.split('\n').filter((line) => line.trim() !== '');
-  const rows = isOpen
-    ? lines.flatMap((line) => wrap(line, width))
-    : lines.map((line) =>
-        [...line].length > width
-          ? `${[...line].slice(0, width - 1).join('')}…`
-          : line,
-      );
-  const kept = rows.slice(0, most);
-  const isCut = rows.length > most || (!isOpen && lines.length > most);
-  if (isCut && kept.length > 0) {
-    const last = [...(kept[kept.length - 1] ?? '')];
-    kept[kept.length - 1] = `${last.slice(0, width - 1).join('')}…`;
-  }
+  const isLong = (line: string) => [...line].length > width;
+  const canOpen =
+    lines.length > PROMPT_LINES || lines.slice(0, PROMPT_LINES).some(isLong);
+  const all = isOpen ? lines.flatMap((line) => wrap(line, width)) : lines;
+  const rows = all.slice(0, most);
+  const isCut = all.length > most;
 
-  return kept;
+  const word = isOpen ? 'less' : 'more';
+  const last = [...(rows[rows.length - 1] ?? '')];
+  const hasRoom = !isOpen || isCut || last.length < width - word.length;
+  const toggle = canOpen && hasRoom ? word : '';
+  const shown = rows.map((row, at) => {
+    const isLast = at === rows.length - 1;
+    const room = isLast && toggle ? width - toggle.length - 1 : width;
+    const chars = [...row];
+
+    return chars.length > room || (isLast && isCut)
+      ? `${chars.slice(0, room - 1).join('')}…`
+      : row;
+  });
+
+  return { rows: shown, toggle };
 };
 
 type Row = { kind: Entry['kind']; text: string; isFirst: boolean };
@@ -651,6 +712,43 @@ const tailRows = (entries: Entry[], width: number, room: number) => {
   return rows.slice(-room);
 };
 
+// A window in force goes bold, then red, as it fills; one past its reset
+// is dim, however full it was when last seen.
+const limitStyle = (window: Window, now: number) =>
+  window.resetsAt <= now
+    ? { dimColor: true }
+    : {
+        color:
+          window.usedPercent >= NEAR_PERCENT ? ('red' as const) : undefined,
+        bold: window.usedPercent >= WARN_PERCENT,
+      };
+
+type Status = {
+  word: string;
+  wait: string;
+  isStalled: boolean;
+  color: 'yellow' | 'green' | 'red';
+  isFaded: boolean;
+};
+
+// A session header's state and color. A run that ended in trouble says
+// how, in red; one that succeeded fades, so running ones lead. A running
+// one whose log went quiet says for how long: a stuck agent stands out.
+const status = (session: CodexSession, now: number): Status => {
+  const { isDone, activity } = session;
+  const ended = { wait: '', isStalled: false };
+  if (isDone && activity === SUCCEEDED) {
+    return { ...ended, word: 'done', color: 'green', isFaded: true };
+  }
+  if (isDone) return { ...ended, word: activity, color: 'red', isFaded: false };
+
+  const ms = now - session.mtimeMs;
+  const wait = ms < QUIET_SHOWN_MS ? '' : `(quiet ${quiet(ms)})`;
+  const isStalled = ms >= STALLED_MS;
+
+  return { word: activity, wait, isStalled, color: 'yellow', isFaded: false };
+};
+
 const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   // Over 40 lines: the cells share the measures of the pane's one tree.
   const elements = $.ui.resolve(e);
@@ -660,11 +758,9 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   await read($, second);
   const opened = await read($, expanded);
   const now = Date.now();
-  const shown = (await everyone($)).filter((one) => isShown(one, now));
-  // The most recently written keep a cell, each in its place.
-  const newest = [...shown]
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, MOST_SESSIONS);
+  const shown = (await everyone($)).filter(isShown);
+  // Running, then the newest, get a cell; each keeps its place among them.
+  const newest = [...shown].sort(byPriority).slice(0, MOST_SESSIONS);
   const list = shown.filter((one) => newest.includes(one));
   const all = {
     codex: await read($, limits),
@@ -673,30 +769,31 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   };
   const ran = await read($, used);
   const named = await read($, names);
+  const problem = await read($, opencodeProblem);
+  const notes = problem ? [`opencode sessions not shown: ${problem}`] : [];
   await read($, minute);
   // The tree fits the body exactly: it never scrolls, so the limits and
   // each session's header and prompt stay in view, the newest entries below.
   const width = e.props.bodyColumns;
   const height = Math.max(4, e.props.scroll.bodyRows);
   const header = limitRows(all, ran, width, now);
-  const free = height - header.length;
+  const free = height - header.length - notes.length;
   const { columns, rows } = grid(list.length, width, free);
   const cellWidth = Math.floor(width / columns);
-  const cellHeight = Math.floor(free / rows);
+  // A blank row between rows of cells keeps each session's rows together.
+  const cellHeight = Math.floor((free - (rows - 1)) / rows);
   const padding = columns > 1 ? 1 : 0;
 
-  const state = (session: CodexSession) =>
-    session.isDone
-      ? 'done'
-      : `${session.activity} ${quiet(now - session.mtimeMs)}`;
-
-  const cell = (session: CodexSession) => {
+  const cell = (session: Shown) => {
     const model = [session.model, session.effort].filter(Boolean).join(' ');
     const isOpen = opened.includes(session.path);
-    const prompt = promptRows(
+    const most = isOpen
+      ? Math.max(PROMPT_LINES, cellHeight - 1 - OPEN_ENTRY_ROWS)
+      : PROMPT_LINES;
+    const { rows: prompt, toggle: hint } = promptRows(
       session.prompt,
       cellWidth - padding - 2,
-      isOpen ? Math.max(1, cellHeight - 2) : PROMPT_LINES,
+      most,
       isOpen,
     );
     const toggle = () =>
@@ -707,6 +804,10 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
       );
     const room = Math.max(1, cellHeight - 1 - prompt.length);
     const rows = tailRows(session.entries, cellWidth - padding - 2, room);
+    const { word, wait, isStalled, color, isFaded } = status(session, now);
+    const waited = wait && (
+      <Text color={isStalled ? 'red' : undefined}> {wait}</Text>
+    );
 
     return (
       <Box
@@ -726,25 +827,25 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
               )}
             </Box>
           )}
-          <Text
-            bold
-            color={session.isDone ? 'green' : 'yellow'}
-            wrap="truncate-end"
-          >
-            {state(session)} {named[session.threadId] ?? session.id}
+          <Text bold={!isFaded} color={color} wrap="truncate-end">
+            {session.tool} {word}
+            {waited} {named[session.threadId] ?? session.id}
             {model && ` [${model}]`} {session.cwd.split('/').pop()}
           </Text>
         </Box>
         {prompt.map((line, at) => (
           <Button key={`prompt-${session.path}-${at}`} plain onPress={toggle}>
-            <Text italic>
+            <Text italic dimColor={isFaded}>
               {at === 0 ? '> ' : '  '}
               {line}
+              {at === prompt.length - 1 && hint && (
+                <Text dimColor> {hint}</Text>
+              )}
             </Text>
           </Button>
         ))}
         {rows.map((row) => (
-          <Text color={COLORS[row.kind]} wrap="truncate-end">
+          <Text {...STYLES[row.kind]} dimColor={isFaded} wrap="truncate-end">
             {row.isFirst && row.kind === 'call' ? '$ ' : '  '}
             {row.text}
           </Text>
@@ -762,23 +863,29 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
       {header.map((row) => (
         <Box flexDirection="row">
           {row.map(({ window, text, gap }) => (
-            <Text
-              color={window.usedPercent >= NEAR_PERCENT ? 'red' : undefined}
-              dimColor={window.resetsAt <= now}
-              wrap="truncate-end"
-            >
+            <Text {...limitStyle(window, now)} wrap="truncate-end">
               {gap}
               {text}
             </Text>
           ))}
         </Box>
       ))}
-      {list.length === 0 && (
-        <Text dimColor>No running agents started by this session.</Text>
-      )}
-      {lines.map((line) => (
-        <Box flexDirection="row">{line.map(cell)}</Box>
+      {notes.map((note) => (
+        <Text dimColor wrap="truncate-end">
+          {note}
+        </Text>
       ))}
+      {list.length === 0 && (
+        <Text dimColor>
+          No agents yet. The Codex, opencode and Claude agents this session
+          starts show here.
+        </Text>
+      )}
+      <Box flexDirection="column" gap={1}>
+        {lines.map((line) => (
+          <Box flexDirection="row">{line.map(cell)}</Box>
+        ))}
+      </Box>
     </Box>
   );
 };
@@ -812,8 +919,8 @@ export const register: Register = (on) => {
         pollUsed($),
         tick($),
         pollNames($, `${home}/.codex/session_index.jsonl`),
-        // No sqlite3 or no opencode: the pane shows Codex alone.
-        pollOpencode($, db, since).catch(() => {}),
+        // No sqlite3 or no opencode: the pane says so once opencode runs.
+        noteProblem($, pollOpencode($, db, since)).catch(() => {}),
         pollClaude($, home, since).catch(() => {}),
       ]).finally(() => {
         isPolling = false;

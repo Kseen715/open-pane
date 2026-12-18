@@ -81,13 +81,13 @@ test('an opencode session decides whose its Codex is', async ($, on) => {
   const stored: { [key: string]: { value: unknown; version: number } } = {
     opencode: {
       value: {
-        shape: 'opencode-1',
+        shape: 'opencode-2',
         value: [{ threadId: 'ses_ours', isDone: true }],
       },
       version: 1,
     },
     claude: {
-      value: { shape: 'claude-1', value: [{ threadId: 'cli-1' }] },
+      value: { shape: 'claude-2', value: [{ threadId: 'cli-1' }] },
       version: 1,
     },
   };

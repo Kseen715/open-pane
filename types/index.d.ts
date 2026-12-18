@@ -16,7 +16,9 @@ export type CodexSession = {
   prompt: string;
   entries: Entry[];
   isDone: boolean;
-  // What Codex does now: starting, thinking, writing, running <tool>.
+  // What it does now: starting, thinking, writing, running <tool>. Once
+  // done, how it ended: succeeded, or the CLI's word for a run that did not
+  // (interrupted, failed). Claude Code reports no such word.
   activity: string;
   // Started by this Claude session; undefined until its first line is read.
   isOurs: boolean | undefined;
@@ -55,6 +57,8 @@ declare module 'claude-code' {
       limits: Shaped<Limits | null>;
       claudeLimits: Shaped<Limits | null>;
       opencodeLimits: Shaped<Limits | null>;
+      // Why opencode's sessions cannot be read, while that lasts; else ''.
+      opencodeProblem: Shaped<string>;
       // The CLIs that ran an agent for this session, in the order seen.
       used: Shaped<Tool[]>;
       minute: Shaped<number>;

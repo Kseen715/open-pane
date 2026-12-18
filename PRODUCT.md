@@ -57,14 +57,17 @@ or proxied; the CLIs run as they normally would.
 
 ## Capabilities and Constraints
 
-- Up to 6 sessions, newest first; per session: state (runs or done), id,
-  model, reasoning effort when recorded, folder, prompt, then replies, tool
-  calls (`$`) and the first lines of their output.
+- Up to 6 sessions, running ones first, then the newest; a finished one
+  stays until a running or newer one needs its cell. Per session: the CLI,
+  its state (what it does now, then done, interrupted or failed), id, model,
+  reasoning effort when recorded, folder, prompt, then replies, tool calls
+  (`$`) and the first lines of their output.
 - Limits row above the sessions: Codex from its newest rollout, Claude as the
   status line has them, opencode's OpenCode Go allowance. A CLI that ran no
   agent shows its limits only at 90% or more.
 - Linux only (`/proc`, `pgrep`); opencode support needs `sqlite3` on PATH.
-- A failed poll leaves the pane working and shows nothing.
+- A failed poll leaves the pane working and shows nothing; a source that
+  stays unavailable shows one dim line.
 - No DOM and no Node in the hooks module; everything goes through `$`.
 - Terminology: a "session" is one agent run; "Claude's" means started by
   this Claude session.
@@ -88,4 +91,5 @@ numbers exist; do not invent them.
   files or runs.
 - Glanceable at one-second refresh: state and progress readable in a narrow
   terminal column.
-- Never break the chat: a failure shows nothing rather than an error.
+- Never break the chat: a failed poll shows nothing rather than an error. A
+  source that stays broken (no `sqlite3`, say) gets one dim line naming it.

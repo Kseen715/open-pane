@@ -144,6 +144,20 @@ export const apply = (
   };
 };
 
+// Why sqlite3 failed, when it will go on failing until the person acts:
+// opencode moved its database to a version this pane cannot read, or the
+// file cannot be opened. Anything else may pass by the next poll.
+export const lastingProblem = (stderr: string): string | undefined => {
+  if (/no such (table|column)/.test(stderr)) {
+    return 'its database is a version this pane cannot read';
+  }
+  if (/unable to open database/.test(stderr)) {
+    return 'its database cannot be opened';
+  }
+
+  return undefined;
+};
+
 // sqlite3 -json prints nothing, not [], for no rows.
 export const parseJson = <T>(stdout: string): T[] =>
   stdout.trim() === '' ? [] : (JSON.parse(stdout) as T[]);

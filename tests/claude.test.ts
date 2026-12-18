@@ -229,7 +229,7 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
   await clock.advance(1000);
   const after = await $.ui.mount({ ...PANE_MOUNT });
   expect((await after.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
-    /^done cli-run/,
+    /^claude done cli-run/,
   );
   await after.unmount();
 });

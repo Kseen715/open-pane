@@ -24,6 +24,9 @@ type GoLimits = {
   data: { go?: { rolling: Meter; weekly: Meter; monthly: Meter } } | null;
 };
 
+// A window this full is near its end: the pane marks it and gives the
+// clock time it resets at.
+export const NEAR_PERCENT = 90;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_MINUTES = 24 * 60;
 const CLAUDE_MINUTES: { [kind: string]: number } = {
@@ -125,17 +128,21 @@ const label = (minutes: number): string =>
       ? `${minutes / 60}h`
       : `${minutes}m`;
 
-// "5h 17%, resets 15:49 (in 1h 18m)"; a window past its reset shows reset.
+// "5h 17%, resets in 1h 18m"; near its end "5h 92%, resets 15:49 (in 1h
+// 18m)". A window past its reset shows reset.
 export const describe = (one: Window, now: number): string => {
   const name = one.name ?? label(one.minutes);
   if (one.resetsAt <= now) return `${name}: reset since last seen`;
+
+  const left = span(one.resetsAt - now);
+  if (one.usedPercent < NEAR_PERCENT) {
+    return `${name} ${one.usedPercent}%, resets in ${left}`;
+  }
 
   const at = new Date(one.resetsAt);
   const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
   const isToday = at.toDateString() === new Date(now).toDateString();
   const when = isToday ? time : `${WEEKDAYS[at.getDay()]} ${time}`;
 
-  return `${name} ${one.usedPercent}%, resets ${when} (in ${span(
-    one.resetsAt - now,
-  )})`;
+  return `${name} ${one.usedPercent}%, resets ${when} (in ${left})`;
 };
