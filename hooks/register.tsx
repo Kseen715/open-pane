@@ -1,11 +1,20 @@
 import { atom, read, update } from 'claude-code';
 import type { Hook, Register, RenderInput } from 'claude-code';
 
-import type { CodexSession, Entry, Launch } from '../types';
+import type {
+  CodexSession,
+  Entry,
+  Launch,
+  Limits,
+  Tool,
+  Window,
+} from '../types';
 import { grid, wrap } from './layout';
-import { describe, lastLimits } from './limits';
+import { describe, fromClaude, fromOpencode, lastLimits } from './limits';
+import * as cc from './claude';
 import * as oc from './opencode';
 import { firstNewline, parseLine, utf8Length } from './rollout';
+import type { Parsed } from './rollout';
 
 const PANE = 'subagents';
 const TITLE = 'Subagents';
@@ -20,6 +29,12 @@ const MOST_ROWS = 3;
 // A finished session stays in view this long after its last write.
 const DONE_SHOWN_MS = 30_000;
 const LIMITS_GAP = '   ';
+// A CLI that ran no agent here shows its limits only this close to one.
+const NEAR_PERCENT = 90;
+// Each CLI's limits in this order, and its rows in the pane.
+const TOOLS: Tool[] = ['codex', 'claude', 'opencode'];
+// opencode asks its Console over the network: it must not hold the poll.
+const OPENCODE_LIMITS_MS = 15_000;
 const COLORS = {
   say: undefined,
   think: 'gray',
@@ -34,16 +49,18 @@ const GRACE_MS = 30_000;
 const CODEX_RE = /\bcodex\b/;
 // Only a run: reading opencode's config or models starts no session.
 const OPENCODE_RE = /\bopencode\s+run\b/;
-// Prints the Claude session id in the environment of the Codex process that
-// holds the rollout ($1) open: Claude's commands inherit it, a terminal's do
-// not. Prints "none" for a holder without one, nothing when none holds it.
+// Prints the Claude and opencode session ids in the environment of the Codex
+// process that holds the rollout ($1) open: Claude's commands inherit the
+// first, opencode's the second. "-" for one it lacks, nothing when no
+// process holds the rollout.
 const OWNER_SH = `
 for p in $(pgrep codex); do
   for fd in /proc/$p/fd/*; do
     [ "$(readlink "$fd")" = "$1" ] || continue
-    id=$(tr '\\0' '\\n' < /proc/$p/environ |
-      sed -n 's/^CLAUDE_CODE_SESSION_ID=//p')
-    echo "\${id:-none}"
+    e=/proc/$p/environ
+    c=$(tr '\\0' '\\n' < "$e" | sed -n 's/^CLAUDE_CODE_SESSION_ID=//p')
+    o=$(tr '\\0' '\\n' < "$e" | sed -n 's/^OPENCODE_SESSION_ID=//p')
+    echo "\${c:--} \${o:--}"
     exit
   done
 done`;
@@ -57,6 +74,19 @@ const startedAt = atom({ plugin: 'open-pane', key: 'startedAt' } as const, 0, {
 });
 const limits = atom({ plugin: 'open-pane', key: 'limits' } as const, null, {
   shape: 'limits-1',
+});
+const claudeLimits = atom(
+  { plugin: 'open-pane', key: 'claudeLimits' } as const,
+  null,
+  { shape: 'claudeLimits-1' },
+);
+const opencodeLimits = atom(
+  { plugin: 'open-pane', key: 'opencodeLimits' } as const,
+  null,
+  { shape: 'opencodeLimits-1' },
+);
+const used = atom({ plugin: 'open-pane', key: 'used' } as const, [], {
+  shape: 'used-1',
 });
 // Written once a minute so the reset countdowns redraw.
 const minute = atom({ plugin: 'open-pane', key: 'minute' } as const, 0, {
@@ -83,6 +113,9 @@ const launches = atom({ plugin: 'open-pane', key: 'launches' } as const, [], {
 });
 const opencode = atom({ plugin: 'open-pane', key: 'opencode' } as const, [], {
   shape: 'opencode-1',
+});
+const claude = atom({ plugin: 'open-pane', key: 'claude' } as const, [], {
+  shape: 'claude-1',
 });
 
 type Engine = Parameters<Hook<'session.start'>>[0];
@@ -133,13 +166,29 @@ const fresh = (file: Found): CodexSession => ({
 });
 
 // True or false when the holding process says whose it is, else undefined.
-const isOwnedBy = async ($: Engine, path: string, sessionId: string) => {
+const isOwnedBy = async ($: Engine, path: string, owners: cc.Owners) => {
   const { stdout } = await $.process
     .run(['sh', '-c', OWNER_SH, 'owner', path])
     .catch(() => ({ stdout: '' }));
   const owner = stdout.trim();
+  if (owner === '') return undefined;
 
-  return owner === '' ? undefined : owner === sessionId;
+  const [claude = '', opencode = ''] = owner
+    .split(' ')
+    .map((one) => (one === '-' ? '' : one));
+
+  return cc.isOwner({ claude, opencode }, owners);
+};
+
+// This session, the `claude` runs it owns (a Codex they start is its too)
+// and its opencode sessions.
+const ownersOf = async ($: Engine, self: string): Promise<cc.Owners> => {
+  const runs = (await read($, claude)).map((one) => one.threadId);
+
+  return {
+    claude: new Set([self, ...runs].filter((id) => id !== '')),
+    opencode: new Set((await read($, opencode)).map((one) => one.threadId)),
+  };
 };
 
 const isLaunched = (startedAt: number, list: Launch[], tool: Launch['tool']) =>
@@ -154,13 +203,13 @@ const apply = (
   session: CodexSession,
   text: string,
   list: Launch[],
+  parse: (line: string) => Parsed | Parsed[],
 ): CodexSession => {
   // Over 40 lines: one pass over the lines, each kind sets its own fields.
   const added: Entry[] = [];
   let { threadId, cwd, prompt, isDone, activity, isOurs } = session;
   let { model, effort } = session;
-  for (const line of text.split('\n')) {
-    const parsed = parseLine(line);
+  for (const parsed of text.split('\n').flatMap((line) => parse(line))) {
     if (parsed?.kind === 'entries') {
       added.push(...parsed.entries);
       activity = parsed.activity;
@@ -224,11 +273,12 @@ const readNew = async (
   session: CodexSession,
   file: Found,
   list: Launch[],
-  sessionId: string,
+  owners: cc.Owners,
+  parse: (line: string) => Parsed | Parsed[] = parseLine,
 ) => {
   let next = { ...session, mtimeMs: file.mtimeMs };
   if (next.isOurs === undefined) {
-    next.isOurs = await isOwnedBy($, file.path, sessionId);
+    next.isOurs = await isOwnedBy($, file.path, owners);
   }
   while (next.offset < file.size && next.isOurs !== false) {
     const length = Math.min(file.size - next.offset, CHUNK);
@@ -247,7 +297,7 @@ const readNew = async (
 
     const whole = chunk.slice(0, end + 1);
     const offset = next.offset + utf8Length(whole);
-    next = apply({ ...next, offset }, whole, list);
+    next = apply({ ...next, offset }, whole, list, parse);
   }
 
   return next;
@@ -262,13 +312,14 @@ const poll = async (
   const found = await findRollouts($, root, since);
   const known = await read($, sessions);
   const list = await read($, launches);
+  const owners = await ownersOf($, sessionId);
   const updated = await Promise.all(
     found.map((file) => {
       const session =
         known.find((one) => one.path === file.path) ?? fresh(file);
       const isNew = file.size > session.offset && session.isOurs !== false;
 
-      return isNew ? readNew($, session, file, list, sessionId) : session;
+      return isNew ? readNew($, session, file, list, owners) : session;
     }),
   );
   const isSame =
@@ -338,12 +389,79 @@ const pollOpencode = async ($: Engine, db: string, since: number) => {
   await update($, opencode, () => newest);
 };
 
+const isRecent = (one: { isDone: boolean; mtimeMs: number }, now: number) =>
+  !one.isDone || now - one.mtimeMs < DONE_SHOWN_MS;
+
+// A source is read while it runs or shortly after; a run whose process ended
+// is done once the rest of its transcript is read.
+const readClaude = async (
+  $: Engine,
+  session: CodexSession,
+  source: cc.Source,
+  owners: cc.Owners,
+) => {
+  const isSame =
+    source.size <= session.offset && source.isDone === session.isDone;
+  if (isSame) return session;
+
+  const parse = cc.parseClaudeLine;
+  const read = await readNew($, session, source, [], owners, parse);
+
+  return { ...read, isDone: source.isDone };
+};
+
+const pollClaude = async ($: Engine, home: string, since: number) => {
+  const self = await $.session.id();
+  const known = await read($, claude);
+  const owners = await ownersOf($, self);
+  const io: cc.Io = {
+    list: (path) => $.fs.list(path),
+    read: (path) => $.fs.read(path),
+    stat: (path) => $.fs.stat(path),
+    run: (argv) => $.process.run(argv),
+  };
+  const runs = [...owners.claude];
+  const found = await cc.findSources(
+    io,
+    home,
+    self,
+    since,
+    owners.opencode,
+    runs,
+  );
+  const now = Date.now();
+  const isKnown = (path: string) => known.some((one) => one.path === path);
+  const sources = found.filter(
+    (one) => isRecent(one, now) || isKnown(one.path),
+  );
+  sources.push(...(await cc.endedSources(io, known, sources)));
+
+  const updated = await Promise.all(
+    sources.map((source) => {
+      const session =
+        known.find((one) => one.path === source.path) ?? cc.fresh(source);
+
+      return readClaude($, session, source, owners);
+    }),
+  );
+  const kept = updated.filter((one) => isRecent(one, now));
+  const isSame =
+    kept.length === known.length && kept.every((one) => known.includes(one));
+  if (!isSame) await update($, claude, () => kept);
+};
+
 const isShown = (session: CodexSession, now: number) =>
   session.isOurs === true &&
   (!session.isDone || now - session.mtimeMs < DONE_SHOWN_MS);
 
+const everyone = async ($: Engine) => [
+  ...(await read($, sessions)),
+  ...(await read($, opencode)),
+  ...(await read($, claude)),
+];
+
 const tick = async ($: Engine) => {
-  const list = [...(await read($, sessions)), ...(await read($, opencode))];
+  const list = await everyone($);
   const now = Date.now();
   const isRunning = list.some((one) => isShown(one, now) && !one.isDone);
   const isLeaving = list.some((one) => isShown(one, now) && one.isDone);
@@ -352,6 +470,7 @@ const tick = async ($: Engine) => {
 };
 
 let limitsSource = '';
+let isAskingOpencode = false;
 let namesSource = 0;
 
 // session_index.jsonl: one line per rename, the last for a thread wins.
@@ -372,10 +491,62 @@ const pollNames = async ($: Engine, file: string) => {
   await update($, names, () => found);
 };
 
-// Limits are the account's: any Codex session's newest rollout has them.
+// Sticky: a CLI's limits stay in view after its cells leave.
+const pollUsed = async ($: Engine) => {
+  const ran = {
+    codex: await read($, sessions),
+    opencode: await read($, opencode),
+    claude: await read($, claude),
+  };
+  const known = await read($, used);
+  const found = TOOLS.filter(
+    (tool) =>
+      !known.includes(tool) && ran[tool].some((one) => one.isOurs === true),
+  );
+  if (found.length > 0) await update($, used, (list) => [...list, ...found]);
+};
+
+// Before its first reply a session has no reading: the last one stays.
+const pollClaudeLimits = async ($: Engine) => {
+  const { rateLimits } = await $.session.usage();
+  const found = fromClaude(rateLimits, Date.now());
+  const known = await read($, claudeLimits);
+  const isSame =
+    JSON.stringify(found?.windows) === JSON.stringify(known?.windows);
+  if (found && !isSame) await update($, claudeLimits, () => found);
+};
+
+// Only for a session that ran opencode: the call may start its service.
+const pollOpencodeLimits = async ($: Engine) => {
+  if (!(await read($, used)).includes('opencode')) return;
+
+  const argv = ['opencode', 'api', 'experimental.usage.limits'];
+  const ran = await $.process.run(argv, { timeoutMs: OPENCODE_LIMITS_MS });
+  if (ran.exitCode !== 0) return;
+
+  const found = fromOpencode(ran.stdout, Date.now());
+  await update($, opencodeLimits, () => found);
+};
+
+// Not awaited: the second's poll goes on while opencode answers.
+const askOpencode = ($: Engine) => {
+  if (isAskingOpencode) return;
+
+  isAskingOpencode = true;
+  pollOpencodeLimits($)
+    .catch(() => {})
+    .finally(() => {
+      isAskingOpencode = false;
+    });
+};
+
+// Codex limits are the account's: any session's newest rollout has them.
 const pollLimits = async ($: Engine, root: string) => {
   const now = Math.floor(Date.now() / 60_000);
-  if ((await read($, minute)) !== now) await update($, minute, () => now);
+  if ((await read($, minute)) !== now) {
+    await update($, minute, () => now);
+    askOpencode($);
+  }
 
   const all = await findRollouts($, root, 0);
   const newest = all.sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
@@ -426,6 +597,35 @@ const promptRows = (
 };
 
 type Row = { kind: Entry['kind']; text: string; isFirst: boolean };
+type LimitText = { window: Window; text: string; gap: string };
+
+// A CLI's limits show once it ran an agent here, or when one nears its end.
+// Its windows share a row when they fit, else take one each.
+const limitRows = (
+  all: { [tool in Tool]: Limits | null },
+  ran: Tool[],
+  width: number,
+  now: number,
+): LimitText[][] =>
+  TOOLS.flatMap((tool) => {
+    const windows = all[tool]?.windows ?? [];
+    const isNear = windows.some(
+      (one) => one.usedPercent >= NEAR_PERCENT && one.resetsAt > now,
+    );
+    if (windows.length === 0 || (!ran.includes(tool) && !isNear)) return [];
+
+    const texts = windows.map(
+      (one, at) => `${at === 0 ? `${tool} ` : ''}${describe(one, now)}`,
+    );
+    const isOneLine = [...texts.join(LIMITS_GAP)].length <= width;
+    const shown = windows.map((window, at) => ({
+      window,
+      text: texts[at] ?? '',
+      gap: isOneLine && at > 0 ? LIMITS_GAP : '',
+    }));
+
+    return isOneLine ? [shown] : shown.map((one) => [one]);
+  });
 
 // The last `room` rows of the entries, each wrapped to `width`; wraps from
 // the end only as far as the cell shows.
@@ -460,21 +660,26 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
   await read($, second);
   const opened = await read($, expanded);
   const now = Date.now();
-  const all = [...(await read($, sessions)), ...(await read($, opencode))];
-  const list = all.filter((one) => isShown(one, now)).slice(0, MOST_SESSIONS);
-  const account = await read($, limits);
+  const shown = (await everyone($)).filter((one) => isShown(one, now));
+  // The most recently written keep a cell, each in its place.
+  const newest = [...shown]
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, MOST_SESSIONS);
+  const list = shown.filter((one) => newest.includes(one));
+  const all = {
+    codex: await read($, limits),
+    claude: await read($, claudeLimits),
+    opencode: await read($, opencodeLimits),
+  };
+  const ran = await read($, used);
   const named = await read($, names);
   await read($, minute);
   // The tree fits the body exactly: it never scrolls, so the limits and
   // each session's header and prompt stay in view, the newest entries below.
   const width = e.props.bodyColumns;
   const height = Math.max(4, e.props.scroll.bodyRows);
-  const windows = account?.windows ?? [];
-  const texts = windows.map((one) => describe(one, now));
-  const together = texts.join(LIMITS_GAP);
-  const isOneLine = [...together].length <= width;
-  const free =
-    height - (isOneLine ? Math.min(1, windows.length) : windows.length);
+  const header = limitRows(all, ran, width, now);
+  const free = height - header.length;
   const { columns, rows } = grid(list.length, width, free);
   const cellWidth = Math.floor(width / columns);
   const cellHeight = Math.floor(free / rows);
@@ -554,22 +759,22 @@ const renderPane = async ($: Engine, e: RenderInput<'Pane'>) => {
 
   return (
     <Box flexDirection="column" height={height} overflow="hidden">
-      <Box flexDirection={isOneLine ? 'row' : 'column'}>
-        {windows.map((one, at) => (
-          <Text
-            color={one.usedPercent >= 90 ? 'red' : undefined}
-            dimColor={one.resetsAt <= now}
-            wrap="truncate-end"
-          >
-            {isOneLine && at > 0 ? LIMITS_GAP : ''}
-            {texts[at]}
-          </Text>
-        ))}
-      </Box>
+      {header.map((row) => (
+        <Box flexDirection="row">
+          {row.map(({ window, text, gap }) => (
+            <Text
+              color={window.usedPercent >= NEAR_PERCENT ? 'red' : undefined}
+              dimColor={window.resetsAt <= now}
+              wrap="truncate-end"
+            >
+              {gap}
+              {text}
+            </Text>
+          ))}
+        </Box>
+      ))}
       {list.length === 0 && (
-        <Text dimColor>
-          No running Codex or opencode sessions started by this session.
-        </Text>
+        <Text dimColor>No running agents started by this session.</Text>
       )}
       {lines.map((line) => (
         <Box flexDirection="row">{line.map(cell)}</Box>
@@ -583,7 +788,7 @@ export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'open-pane',
-      description: 'Show the Codex and opencode sessions this session started',
+      description: 'Show the agents this session started',
     });
     const home = (await $.env.get('HOME')) ?? '';
     const root = `${home}/.codex/sessions`;
@@ -603,10 +808,13 @@ export const register: Register = (on) => {
       await Promise.all([
         poll($, root, since, sessionId),
         pollLimits($, root),
+        pollClaudeLimits($).catch(() => {}),
+        pollUsed($),
         tick($),
         pollNames($, `${home}/.codex/session_index.jsonl`),
         // No sqlite3 or no opencode: the pane shows Codex alone.
         pollOpencode($, db, since).catch(() => {}),
+        pollClaude($, home, since).catch(() => {}),
       ]).finally(() => {
         isPolling = false;
       });

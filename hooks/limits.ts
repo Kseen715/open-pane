@@ -1,3 +1,5 @@
+import type { SessionRateLimit } from 'claude-code';
+
 import type { Limits, Window } from '../types';
 
 // Codex writes the account's rate limits into every token_count event.
@@ -15,8 +17,20 @@ type Record = {
   };
 };
 
+// What `opencode api experimental.usage.limits` prints: the OpenCode Go
+// allowance of the Console workspace it is signed in to, else null data.
+type Meter = { percent: number; resetsAt: number };
+type GoLimits = {
+  data: { go?: { rolling: Meter; weekly: Meter; monthly: Meter } } | null;
+};
+
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_MINUTES = 24 * 60;
+const CLAUDE_MINUTES: { [kind: string]: number } = {
+  five_hour: 5 * 60,
+  seven_day: 7 * DAY_MINUTES,
+};
+const GO_NAMES = { rolling: 'rolling', weekly: 'week', monthly: 'month' };
 
 const window = (raw: RawWindow | undefined): Window | undefined =>
   raw?.used_percent === undefined || raw.resets_at === undefined
@@ -53,6 +67,46 @@ export const lastLimits = (text: string): Limits | undefined => {
   return undefined;
 };
 
+// A gateway's spend limit has no window to count down: it stays out.
+export const fromClaude = (
+  rateLimits: SessionRateLimit[],
+  at: number,
+): Limits | null => {
+  const windows = rateLimits.flatMap((one) => {
+    const minutes = CLAUDE_MINUTES[one.kind];
+    const resetsAt = Date.parse(one.resetsAt ?? '');
+    if (!minutes || Number.isNaN(resetsAt)) return [];
+
+    return [{ minutes, usedPercent: one.percentUsed, resetsAt }];
+  });
+
+  return windows.length > 0 ? { windows, at } : null;
+};
+
+// shortcut: OpenCode Go meters only, the Console's USD budgets stay out; add
+// them when someone runs opencode on a budget.
+// An error reply has no data: it throws, so the last reading stays.
+export const fromOpencode = (stdout: string, at: number): Limits | null => {
+  const reply = JSON.parse(stdout) as GoLimits;
+  if (!('data' in reply)) throw new Error(`no usage limits: ${stdout}`);
+
+  const go = reply.data?.go;
+  if (!go) return null;
+
+  const windows = Object.entries(GO_NAMES).map(([key, name]) => {
+    const meter = go[key as keyof typeof GO_NAMES];
+
+    return {
+      minutes: 0,
+      name,
+      usedPercent: meter.percent,
+      resetsAt: meter.resetsAt,
+    };
+  });
+
+  return { windows, at };
+};
+
 const pad = (n: number) => String(n).padStart(2, '0');
 
 const span = (ms: number): string => {
@@ -73,7 +127,7 @@ const label = (minutes: number): string =>
 
 // "5h 17%, resets 15:49 (in 1h 18m)"; a window past its reset shows reset.
 export const describe = (one: Window, now: number): string => {
-  const name = label(one.minutes);
+  const name = one.name ?? label(one.minutes);
   if (one.resetsAt <= now) return `${name}: reset since last seen`;
 
   const at = new Date(one.resetsAt);

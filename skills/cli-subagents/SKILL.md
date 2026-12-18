@@ -1,6 +1,6 @@
 ---
 name: cli-subagents
-description: Run other agent CLIs (Codex, opencode) as subagents. Pick the model, and for Codex the reasoning effort, for each run, and the Claude model for the subagent that starts it. Use whenever you start `codex exec` or `opencode run`, yourself or through a subagent, including several in parallel.
+description: Run other agent CLIs (Codex, opencode, Claude Code) as subagents. Pick the model, and the reasoning effort where the CLI has one, for each run, and the Claude model for the subagent that starts it. Use whenever you start `codex exec`, `opencode run` or `claude -p`, yourself, through a subagent or from another agent's task, including several in parallel.
 ---
 
 # CLI subagents
@@ -70,14 +70,31 @@ python3 -c "import json,os;c=json.load(open(os.path.expanduser('~/.config/openco
 Pass a variant (`-m <provider/model>#<variant>`) only when the person names
 one.
 
-At most 3 opencode runs at once, unless the person allows more: start the
-rest as earlier ones end. Start each run in a Bash command with the words
-`opencode run`, so the pane counts it as Claude's.
+Start each run in a Bash command with the words `opencode run`, so the pane
+counts it as Claude's.
+
+## Claude Code
+
+Inside this session the Agent tool is the way to start a Claude agent; the
+pane shows those by itself. Start a `claude -p` run only when a separate
+process is needed: from Codex's or opencode's task, or for another folder or
+other permissions. The prompt goes first: `--allowedTools` takes several
+values and would read a prompt after it as one more.
+
+```
+claude -p '<task>' --model <model> --effort <effort> --name '<short-name>' --allowedTools '<Tool,Tool>' < /dev/null
+```
+
+Model: `haiku` for mechanical work, `sonnet` by default, `opus` when the task
+is hard. Effort on the Codex scale above. The final reply comes on stdout.
+The pane counts a run as Claude's when its command came from this session,
+from a Codex run of it, from one of its opencode runs, or from a `claude`
+run that is itself Claude's.
 
 ## The Claude subagent that starts a run
 
-A subagent that only starts a run (`codex exec`, `opencode run`) and reports
-its output does no reasoning of its own: start it with the Agent tool's `model: "haiku"`. Give
+A subagent that only starts a run (`codex exec`, `opencode run`,
+`claude -p`) and reports its output does no reasoning of its own: start it with the Agent tool's `model: "haiku"`. Give
 it the full command, with model and effort already chosen, and a Bash timeout
 that fits the task (up to 600000 ms). Use a stronger subagent model only when
 the subagent must itself judge or check the run's result.

@@ -1,22 +1,25 @@
 # open-pane
 
 A Claude Code mod: a pane beside the chat with the sessions of other agent
-CLIs that the Claude session started as subagents. It shows Codex and
-opencode now; Claude Code and AGY are planned.
+CLIs that the Claude session started as subagents. It shows Codex, opencode
+and Claude Code agents now; AGY is planned.
 
 ## Codex
 
 A Codex session is Claude's when the Codex process writing it carries this
 Claude session's `CLAUDE_CODE_SESSION_ID` in its environment, as every command
-Claude runs does. For a run that ended before the pane saw it, it falls back to
-time: the rollout began while a Claude tool call that runs Codex ran (a Bash
-command with the word `codex`, or a tool whose name has `codex`), or up to 30
-seconds after. Linux only (`/proc`). It tails Codex's rollout files,
-`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, once a second and shows, per
-session, its state (runs or done), id, model, reasoning effort when recorded,
-folder and prompt, then the replies, tool calls (`$`) and the first lines of
-their output. Up to 6 sessions, newest first. A rollout line over 4 MiB is
-skipped, with a note in its place.
+Claude runs does. It is also Claude's when that environment names a `claude` run
+that is Claude's. A Codex that opencode started is Claude's only when its
+`OPENCODE_SESSION_ID` names one of Claude's opencode sessions: opencode's
+service keeps the environment of the session that started it. For a run that
+ended before the pane saw it, it falls back to time: the rollout began while a
+Claude tool call that runs Codex ran (a Bash command with the word `codex`, or a
+tool whose name has `codex`), or up to 30 seconds after. Linux only (`/proc`).
+It tails Codex's rollout files, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`,
+once a second and shows, per session, its state (runs or done), id, model,
+reasoning effort when recorded, folder and prompt, then the replies, tool calls
+(`$`) and the first lines of their output. Up to 6 sessions, newest first. A
+rollout line over 4 MiB is skipped, with a note in its place.
 
 ## opencode
 
@@ -26,15 +29,33 @@ runs them in its background service and keeps them in SQLite, so the pane reads
 `~/.local/share/opencode/opencode.db` read-only with the `sqlite3` CLI, which
 must be on PATH, and shows a step once opencode has written it.
 
+## Claude Code
+
+The pane shows the Agent tool's subagents of this session by themselves,
+from `~/.claude/projects/<folder>/<session>/subagents/agent-*.jsonl`, done
+when their `.meta.json` says `finished`. It also shows `claude` runs started
+from a command (`claude -p`): each running `claude` has
+`~/.claude/sessions/<pid>.json`, and one is Claude's when the environment it
+was started with names this session (`CLAUDE_CODE_SESSION_ID`), a `claude`
+run that is Claude's (runs started by runs), or, for a run opencode started,
+one of Claude's opencode sessions (`OPENCODE_SESSION_ID`). Such a run is done
+when its process ends; its own subagents show too.
+
 ## Use
 
 Open the pane with `/open-pane`. Up to 6 sessions share it.
 
+Above the sessions the pane shows the rate limits of each CLI that ran an
+agent for this session: Codex's from its newest rollout, Claude's as the
+status line has them, and opencode's OpenCode Go allowance when opencode is
+signed in to an OpenCode Console workspace. A CLI that ran none shows its
+limits only once a window is at 90% or more.
+
 The plugin also adds the `cli-subagents` skill: Claude picks the Codex model
 (`-m`) and reasoning effort (`-c model_reasoning_effort=`) for each
 `codex exec` from the task, the opencode model from the person's opencode
-config for each `opencode run` (at most 3 at once), and runs a subagent that
-only starts them on Haiku.
+config for each `opencode run`, and runs a subagent that only starts them on
+Haiku.
 
 ## Install
 

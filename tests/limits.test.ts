@@ -1,6 +1,11 @@
 import { expect, test } from 'claude-code/testing';
 
-import { describe, lastLimits } from '../hooks/limits';
+import {
+  describe,
+  fromClaude,
+  fromOpencode,
+  lastLimits,
+} from '../hooks/limits';
 
 const count = (used: number) =>
   JSON.stringify({
@@ -46,4 +51,47 @@ test('a window reads as usage, reset time and countdown', async () => {
   expect(describe({ minutes: 300, usedPercent: 99, resetsAt: 1 }, now)).toBe(
     '5h: reset since last seen',
   );
+});
+
+test('Claude windows map by kind, a spend limit stays out', async () => {
+  const resetsAt = '2026-12-04T15:00:00.000Z';
+  const found = fromClaude(
+    [
+      { kind: 'five_hour', percentUsed: 23.5, resetsAt },
+      { kind: 'seven_day', percentUsed: 7, resetsAt },
+      { kind: 'spend_limit', percentUsed: 50 },
+    ],
+    1,
+  );
+
+  expect(found).toEqual({
+    windows: [
+      { minutes: 300, usedPercent: 23.5, resetsAt: Date.parse(resetsAt) },
+      { minutes: 10080, usedPercent: 7, resetsAt: Date.parse(resetsAt) },
+    ],
+    at: 1,
+  });
+  expect(fromClaude([], 1)).toBe(null);
+});
+
+test('opencode Go meters read by name, no workspace reads none', async () => {
+  const meter = (percent: number) => ({ percent, limited: false, resetsAt: 9 });
+  const go = { rolling: meter(5), weekly: meter(20), monthly: meter(61) };
+  const stdout = JSON.stringify({
+    location: { directory: '/h' },
+    data: { workspace: { id: 'w', usageURL: 'u' }, go, budgets: [] },
+  });
+
+  expect(fromOpencode(stdout, 1)?.windows).toEqual([
+    { minutes: 0, name: 'rolling', usedPercent: 5, resetsAt: 9 },
+    { minutes: 0, name: 'week', usedPercent: 20, resetsAt: 9 },
+    { minutes: 0, name: 'month', usedPercent: 61, resetsAt: 9 },
+  ]);
+  const signedOut = '{"location":{"directory":"/h"},"data":null}';
+  expect(fromOpencode(signedOut, 1)).toBe(null);
+  const failed = '{"_tag":"ServiceUnavailableError","message":"x"}';
+  expect(() => fromOpencode(failed, 1)).toThrow();
+  expect(
+    describe({ minutes: 0, name: 'month', usedPercent: 61, resetsAt: 1 }, 2),
+  ).toBe('month: reset since last seen');
 });

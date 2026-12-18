@@ -25,11 +25,19 @@ export type CodexSession = {
   mtimeMs: number;
 };
 
-// One rate limit window of the Codex account, times in ms since the epoch.
-export type Window = { minutes: number; usedPercent: number; resetsAt: number };
+// One rate limit window of an account, times in ms since the epoch. `name`
+// labels a window its length cannot, as opencode's rolling one.
+export type Window = {
+  minutes: number;
+  name?: string;
+  usedPercent: number;
+  resetsAt: number;
+};
 
-// The account's limits as the newest rollout reported them `at`.
+// An account's limits as its CLI reported them `at`.
 export type Limits = { windows: Window[]; at: number };
+
+export type Tool = 'codex' | 'opencode' | 'claude';
 
 declare module 'claude-code' {
   interface PluginState {
@@ -40,7 +48,15 @@ declare module 'claude-code' {
       // opencode sessions in the same shape: path is opencode:<id>, offset
       // the last message seq read, threadId the opencode session id.
       opencode: Shaped<CodexSession[]>;
+      // Claude Code agents: path is the transcript, threadId the agent or
+      // session id.
+      claude: Shaped<CodexSession[]>;
+      // Codex's limits, from its newest rollout.
       limits: Shaped<Limits | null>;
+      claudeLimits: Shaped<Limits | null>;
+      opencodeLimits: Shaped<Limits | null>;
+      // The CLIs that ran an agent for this session, in the order seen.
+      used: Shaped<Tool[]>;
       minute: Shaped<number>;
       second: Shaped<number>;
       expanded: Shaped<string[]>;

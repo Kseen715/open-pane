@@ -1,7 +1,7 @@
 # open-pane
 
 A Claude Code mod: the pane beside the chat with the sessions of other agent
-CLIs this Claude session started (Codex and opencode; Claude Code and AGY
+CLIs this Claude session started (Codex, opencode and Claude Code; AGY
 planned), and the `cli-subagents` skill. A new CLI gets its own module in
 `hooks/` (like `opencode.ts`), its own atom of `CodexSession` values and its
 own section in the skill.
@@ -17,8 +17,14 @@ README.md says what it does for a user; this file is how to change it.
 - `hooks/opencode.ts`: opencode sessions, read from its SQLite database
   (`~/.local/share/opencode/opencode.db`) with the `sqlite3` CLI,
   read-only.
-- `hooks/limits.ts`, `hooks/layout.ts`, `hooks/spinner.ts`: Codex limits,
-  the cell grid, the spinner (a `Client` module).
+- `hooks/claude.ts`: Claude Code agents: the Agent tool's subagents and
+  `claude -p` runs, found from `~/.claude/sessions/<pid>.json` and each
+  process's environment, read from their transcripts. It gets file and
+  process access as an `io` object: the engine refuses a module that hands
+  `$` to another module.
+- `hooks/limits.ts`, `hooks/layout.ts`, `hooks/spinner.ts`: the limits of
+  Codex, Claude and opencode, the cell grid, the spinner (a `Client`
+  module).
 - `types/index.d.ts`: the `$.state` contract. Every atom is declared there.
 - `skills/cli-subagents/SKILL.md`: how Claude starts Codex and opencode
   runs.
@@ -33,6 +39,9 @@ README.md says what it does for a user; this file is how to change it.
   change, bump its `shape` tag (`sessions-6` to `sessions-7`).
 - A poll that fails must leave the pane working: catch it, show nothing.
 - Linux only (`/proc`, `pgrep`). opencode support needs `sqlite3` on PATH.
+- opencode's background service keeps the environment of whoever started
+  it, a Claude session's `CLAUDE_CODE_SESSION_ID` included: for a process
+  opencode started, its `OPENCODE_SESSION_ID` decides whose it is.
 - opencode runs its sessions in a shared background service, so a session
   is Claude's by launch time alone, and the database gets a step only when
   it ends.

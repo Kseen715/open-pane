@@ -104,9 +104,15 @@ test('a click opens the prompt whole, a second closes it', async ($, on) => {
   await ui.unmount();
 });
 
+const USED = { shape: 'used-1', value: ['codex'] };
+
 test('both limits share one line when it fits', async ($, on) => {
   on('state.get', (_, e) => {
-    const stored: { [key: string]: unknown } = { ...STORED, limits: LIMITS };
+    const stored: { [key: string]: unknown } = {
+      ...STORED,
+      limits: LIMITS,
+      used: USED,
+    };
     const value = stored[e.key];
     return { value: { value, version: value === undefined ? 0 : 1 } };
   });
@@ -124,4 +130,50 @@ test('both limits share one line when it fits', async ($, on) => {
   const alone = await narrow.find({ type: 'Text', text: /week 39%/ });
   expect(alone?.text.startsWith('week')).toBe(true);
   await narrow.unmount();
+});
+
+test('limits show for a CLI that ran here or nears one', async ($, on) => {
+  const near = {
+    shape: 'claudeLimits-1',
+    value: {
+      windows: [
+        { minutes: 300, usedPercent: 93, resetsAt: Date.now() + 3_600_000 },
+      ],
+      at: 0,
+    },
+  };
+  const calm = {
+    shape: 'opencodeLimits-1',
+    value: {
+      windows: [
+        {
+          minutes: 0,
+          name: 'month',
+          usedPercent: 12,
+          resetsAt: Date.now() + 86_400_000,
+        },
+      ],
+      at: 0,
+    },
+  };
+  on('state.get', (_, e) => {
+    const stored: { [key: string]: unknown } = {
+      ...STORED,
+      limits: LIMITS,
+      claudeLimits: near,
+      opencodeLimits: calm,
+      used: USED,
+    };
+    const value = stored[e.key];
+    return { value: { value, version: value === undefined ? 0 : 1 } };
+  });
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' });
+
+  const codex = await ui.find({ type: 'Text', text: /^codex 5h 39%/ });
+  expect(codex).not.toBe(undefined);
+  const claude = await ui.find({ type: 'Text', text: /^claude 5h 93%/ });
+  expect(claude).not.toBe(undefined);
+  expect(await ui.find({ type: 'Text', text: /opencode/ })).toBe(undefined);
+  await ui.unmount();
 });
