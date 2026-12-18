@@ -20,15 +20,17 @@ export type Io = {
 
 const OUTPUT_LINES = 2;
 const CALL_LINES = 3;
-// Prints "<pid> <CLAUDE_CODE_SESSION_ID> <OPENCODE_SESSION_ID>" for each pid
-// given, "-" for a variable the process lacks: whose command started it.
+// Prints "<pid> <CLAUDE_CODE_SESSION_ID> <OPENCODE_SESSION_ID>
+// <CODEX_THREAD_ID>" for each pid given, "-" for a variable the process
+// lacks: whose command started it.
 const ENV_SH = `
 for p in "$@"; do
   e=/proc/$p/environ
   [ -r "$e" ] || continue
   c=$(tr '\\0' '\\n' < "$e" | sed -n 's/^CLAUDE_CODE_SESSION_ID=//p')
   o=$(tr '\\0' '\\n' < "$e" | sed -n 's/^OPENCODE_SESSION_ID=//p')
-  echo "$p \${c:--} \${o:--}"
+  x=$(tr '\\0' '\\n' < "$e" | sed -n 's/^CODEX_THREAD_ID=//p')
+  echo "$p \${c:--} \${o:--} \${x:--}"
 done`;
 
 type Part = {
@@ -62,7 +64,7 @@ export type Process = {
 };
 
 // The environment a `claude` was started with: who started it.
-export type Origin = { claude: string; opencode: string };
+export type Origin = { claude: string; opencode: string; codex: string };
 
 const lines = (text: string, most: number) =>
   text
@@ -141,16 +143,22 @@ export const parseClaudeLine = (text: string): Parsed[] => {
 // folder's agents are not found. Read its own algorithm if that shows.
 export const projectDir = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
 
-// The Claude and opencode sessions that are this session's.
-export type Owners = { claude: Set<string>; opencode: Set<string> };
+// The Claude, opencode and Codex sessions that are this session's.
+export type Owners = {
+  claude: Set<string>;
+  opencode: Set<string>;
+  codex: Set<string>;
+};
 
 // Whether a process started with this environment is this session's. A
 // process opencode started carries opencode's session id, and opencode's
 // service keeps the environment of whoever started it: that id decides.
+// Codex's daemon keeps a stale Claude id the same way, but a Claude session
+// started inside Codex carries a stale Codex id: a Codex thread id only adds.
 export const isOwner = (origin: Origin, owners: Owners) =>
   origin.opencode
     ? owners.opencode.has(origin.opencode)
-    : owners.claude.has(origin.claude);
+    : owners.codex.has(origin.codex) || owners.claude.has(origin.claude);
 
 // The session ids that are this session's: its own, those of the `claude`
 // runs its commands started, and of runs those started in turn.
@@ -158,15 +166,17 @@ export const ownedIds = (
   seed: string[],
   processes: (Process & Origin)[],
   opencodeIds: Set<string>,
+  codexIds = new Set<string>(),
 ): Set<string> => {
   const owned = new Set(seed);
+  const owners = { claude: owned, opencode: opencodeIds, codex: codexIds };
   let isGrowing = true;
   while (isGrowing) {
     isGrowing = false;
     for (const one of processes) {
       if (owned.has(one.sessionId)) continue;
 
-      if (isOwner(one, { claude: owned, opencode: opencodeIds })) {
+      if (isOwner(one, owners)) {
         owned.add(one.sessionId);
         isGrowing = true;
       }
@@ -179,17 +189,32 @@ export const ownedIds = (
 export const parseOrigins = (stdout: string): Map<number, Origin> => {
   const found = new Map<number, Origin>();
   for (const line of stdout.split('\n')) {
-    const [pid, claude, opencode] = line.trim().split(' ');
+    const [pid, claude, opencode, codex = '-'] = line.trim().split(' ');
     if (!pid || !claude || !opencode) continue;
 
     const value = (text: string) => (text === '-' ? '' : text);
     found.set(Number(pid), {
       claude: value(claude),
       opencode: value(opencode),
+      codex: value(codex),
     });
   }
 
   return found;
+};
+
+const NO_ORIGIN: Origin = { claude: '', opencode: '', codex: '' };
+
+// Who started each of these processes, by its environment.
+export const originsOf = async (
+  io: Io,
+  pids: number[],
+): Promise<Map<number, Origin>> => {
+  if (pids.length === 0) return new Map();
+
+  const ran = await io.run(['sh', '-c', ENV_SH, 'env', ...pids.map(String)]);
+
+  return parseOrigins(ran.stdout);
 };
 
 // A process's environment never changes: read once per process.
@@ -214,12 +239,12 @@ const readProcesses = async (io: Io, dir: string) => {
   const processes = read.filter((one): one is Process => !!one?.sessionId);
   const unknown = processes.filter((one) => !origins.has(processKey(one)));
   if (unknown.length > 0) {
-    const pids = unknown.map((one) => String(one.pid));
-    const ran = await io.run(['sh', '-c', ENV_SH, 'env', ...pids]);
-    const found = parseOrigins(ran.stdout);
+    const found = await originsOf(
+      io,
+      unknown.map((one) => one.pid),
+    );
     for (const one of unknown) {
-      const origin = found.get(one.pid) ?? { claude: '', opencode: '' };
-      origins.set(processKey(one), origin);
+      origins.set(processKey(one), found.get(one.pid) ?? NO_ORIGIN);
     }
   }
 
@@ -323,9 +348,11 @@ export const findSources = async (
   since: number,
   opencodeIds: Set<string>,
   known: string[],
+  codexIds = new Set<string>(),
 ): Promise<Source[]> => {
   const processes = await readProcesses(io, `${home}/.claude/sessions`);
-  const owned = ownedIds([self, ...known], processes, opencodeIds);
+  const seed = [self, ...known].filter((id) => id !== '');
+  const owned = ownedIds(seed, processes, opencodeIds, codexIds);
   const projects = `${home}/.claude/projects`;
   const mine = processes.filter((one) => owned.has(one.sessionId));
 

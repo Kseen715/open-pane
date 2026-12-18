@@ -9,7 +9,8 @@ and Claude Code agents now; AGY is planned.
 A Codex session is Claude's when the Codex process writing it carries this
 Claude session's `CLAUDE_CODE_SESSION_ID` in its environment, as every command
 Claude runs does. It is also Claude's when that environment names a `claude` run
-that is Claude's. A Codex that opencode started is Claude's only when its
+that is Claude's, or a Codex thread that is (`CODEX_THREAD_ID`: runs started by
+runs). A Codex that opencode started is Claude's only when its
 `OPENCODE_SESSION_ID` names one of Claude's opencode sessions: opencode's
 service keeps the environment of the session that started it. For a run that
 ended before the pane saw it, it falls back to time: the rollout began while a
@@ -42,9 +43,9 @@ when their `.meta.json` says `finished`. It also shows `claude` runs started
 from a command (`claude -p`): each running `claude` has
 `~/.claude/sessions/<pid>.json`, and one is Claude's when the environment it
 was started with names this session (`CLAUDE_CODE_SESSION_ID`), a `claude`
-run that is Claude's (runs started by runs), or, for a run opencode started,
-one of Claude's opencode sessions (`OPENCODE_SESSION_ID`). Such a run is done
-when its process ends; its own subagents show too.
+run or a Codex thread that is Claude's (runs started by runs), or, for a run
+opencode started, one of Claude's opencode sessions (`OPENCODE_SESSION_ID`).
+Such a run is done when its process ends; its own subagents show too.
 
 ## Use
 
@@ -85,6 +86,47 @@ in the `env` block of `~/.claude/settings.json`. Or install it as a plugin:
 ```
 /plugin install open-pane --marketplace Kseen715/open-pane
 ```
+
+## In Codex
+
+The same sessions show in the Codex CLI's footer, as a custom status line:
+the agents the thread on screen started (`codex exec`, `claude -p`,
+`opencode run` from its commands, which carry its `CODEX_THREAD_ID`). The
+footer keeps Codex's model, context left and folder on its first row and
+counts the agents at its right, then the limits, then a row per session,
+up to 4, its state as a badge. Under the running ones go their latest
+entries, as many as 8 rows hold. Codex has no clicks in its footer: a
+finished session leaves when a newer one needs its row.
+
+Needs Node 22.18 or later. Register the provider and turn on Codex's
+experimental custom status line:
+
+```
+codex mcp add open-pane -- "$(command -v node)" \
+  /path/to/open-pane/hosts/codex/run.mjs
+codex features enable tui_extensions_statusline
+```
+
+The absolute path to node keeps the provider working when Codex's
+background service starts without your shell's PATH. Then restart Codex,
+open `/statusline`, choose `Choose a status line provider` and pick
+`open-pane`. To go back, pick `Default status line` there.
+
+## In opencode
+
+The pane opens in opencode 2's terminal UI as the session's side panel:
+type `/open-pane` (also in the command palette), again to close it. It
+shows the agents the session and its subagent sessions started, by the
+`OPENCODE_SESSION_ID` their commands carry, in the same cells as in
+Claude Code; dismissing and opening a prompt are Claude Code only. Add the
+plugin folder to `plugins` in `~/.config/opencode/cli.json`:
+
+```
+"plugins": ["/path/to/open-pane/hosts/opencode"]
+```
+
+Outside Claude Code the pane shows no Claude limits: Claude Code alone
+reports them.
 
 ## Check
 

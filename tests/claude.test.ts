@@ -64,13 +64,14 @@ test('transcript lines become prompt, model and entries', () => {
   expect(projectDir('/home/me/open-pane')).toBe('-home-me-open-pane');
 });
 
-const run = (sessionId: string, claude: string, opencode = '') => ({
+const run = (sessionId: string, claude: string, opencode = '', codex = '') => ({
   pid: 1,
   sessionId,
   cwd: '/p',
   startedAt: 0,
   claude,
   opencode,
+  codex,
 });
 
 test('ownership follows the launch chain, opencode first', () => {
@@ -87,6 +88,21 @@ test('ownership follows the launch chain, opencode first', () => {
     new Set(['ses_ours']),
   );
   expect([...owned].sort()).toEqual(['child', 'grandchild', 'me', 'our-oc']);
+});
+
+test('a Codex thread id adds to what is ours, opencode still first', () => {
+  const owned = ownedIds(
+    [],
+    [
+      // Codex's daemon keeps the Claude id of whoever started it.
+      run('from-thread', 'stale', '', 'thread-1'),
+      run('their-thread', 'stale', '', 'thread-2'),
+      run('oc-in-thread', 'stale', 'ses_theirs', 'thread-1'),
+    ],
+    new Set(),
+    new Set(['thread-1']),
+  );
+  expect([...owned]).toEqual(['from-thread']);
 });
 
 const SESSIONS = '/h/.claude/sessions';
@@ -232,4 +248,12 @@ test('agents of this session and its claude runs get cells', async ($, on) => {
     /^claude done just now cli-run/,
   );
   await after.unmount();
+
+  // Found no more, it stays done until a session needs its cell.
+  await clock.advance(1000);
+  const later = await $.ui.mount({ ...PANE_MOUNT });
+  expect((await later.find({ type: 'Text', text: /cli-run/ }))?.text).toMatch(
+    /^claude done just now cli-run/,
+  );
+  await later.unmount();
 });
